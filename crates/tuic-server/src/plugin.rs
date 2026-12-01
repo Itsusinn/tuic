@@ -243,7 +243,7 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 			#[cfg(not(target_arch = "loongarch64"))]
 			crate::config::BackendMode::Quiche => {
 				{
-					use wind_tuic::quiche::{CertStore, CongestionControl as QuicheCC, ConnectionOpts, TuicheInbound};
+					use wind_tuic::quiche::{CertStore, ConnectionOpts, TuicheInbound};
 
 					let quiche_cfg = cfg.backend.quiche.clone();
 					let tls_self_sign = cfg.tls.self_sign;
@@ -257,19 +257,13 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 					let masquerade_upstream = cfg.masquerade.upstream.clone();
 					let users = cfg.users.clone();
 
-					let cc = match quiche_cfg.congestion_control.controller {
-						wind_tuic::quinn::CongestionControl::Cubic => QuicheCC::Cubic,
-						wind_tuic::quinn::CongestionControl::Bbr | wind_tuic::quinn::CongestionControl::Bbr3 => QuicheCC::Bbr,
-						wind_tuic::quinn::CongestionControl::NewReno => QuicheCC::Reno,
-					};
-
 					let opts = ConnectionOpts {
 						max_idle_timeout: quiche_cfg.max_idle_time,
 						max_concurrent_bi_streams: quiche_cfg.max_concurrent_bi_streams,
 						max_concurrent_uni_streams: quiche_cfg.max_concurrent_uni_streams,
 						send_window: quiche_cfg.send_window,
 						receive_window: quiche_cfg.receive_window,
-						congestion_control: cc,
+						congestion_control: quiche_cfg.congestion_control.controller.into(),
 						enable_0rtt: quiche_cfg.zero_rtt || zero_rtt,
 						alpn: if cfg.tls.alpn.is_empty() {
 							vec![b"h3".to_vec()]

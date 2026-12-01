@@ -226,11 +226,11 @@ async fn build_quiche_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Resu
 #[cfg(not(target_arch = "loongarch64"))]
 async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<dyn Outbound>> {
 	use wind_tuic::quiche::{
-		CongestionControl as QuicheCongestionControl, ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutbound,
-		TuicheOutboundOpts, UdpRelayMode as QuicheUdpRelayMode,
+		ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutbound, TuicheOutboundOpts,
+		UdpRelayMode as QuicheUdpRelayMode,
 	};
 
-	use crate::utils::{CongestionControl, UdpRelayMode};
+	use crate::utils::UdpRelayMode;
 
 	let proxy_chain = relay.proxy.as_ref().map(|_| ProxyChain::new(&ctx, &relay)).transpose()?;
 	let (peer_addr, sni) = match &proxy_chain {
@@ -245,19 +245,13 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 		);
 	}
 
-	let congestion_control = match relay.quiche.congestion_control.controller {
-		CongestionControl::Cubic => QuicheCongestionControl::Cubic,
-		CongestionControl::Bbr | CongestionControl::Bbr3 => QuicheCongestionControl::Bbr,
-		CongestionControl::NewReno => QuicheCongestionControl::Reno,
-	};
-
 	let connection = ConnectionOpts {
 		max_idle_timeout: relay.quiche.max_idle_time,
 		max_concurrent_bi_streams: relay.quiche.max_concurrent_bi_streams,
 		max_concurrent_uni_streams: relay.quiche.max_concurrent_uni_streams,
 		send_window: relay.quiche.send_window,
 		receive_window: relay.quiche.receive_window,
-		congestion_control,
+		congestion_control: relay.quiche.congestion_control.controller.into(),
 		udp_relay_mode: match relay.udp_relay_mode {
 			UdpRelayMode::Native => QuicheUdpRelayMode::Datagram,
 			UdpRelayMode::Quic => QuicheUdpRelayMode::Stream,
