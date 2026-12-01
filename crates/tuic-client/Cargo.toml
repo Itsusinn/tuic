@@ -20,9 +20,9 @@ jemallocator = ["tikv-jemallocator"]
 [dependencies]
 
 # Wind framework
-wind-base = { git = "https://github.com/rust-proxy/wind", rev = "6353147275656e072d75c877194534a516468f8f" }
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "6353147275656e072d75c877194534a516468f8f" }
-wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "6353147275656e072d75c877194534a516468f8f" }
+wind-base = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966" }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966" }
+wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966" }
 wind-tuic = { workspace = true, features = ["client", "quinn"] }
 
 async-trait = "0.1"

@@ -13,7 +13,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Itsusinn/tuic"
 
 [workspace.dependencies]
-wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "6353147275656e072d75c877194534a516468f8f", default-features = false }
+wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966", default-features = false }
 quinn = { branch = "bbrv3", git = "https://github.com/Tipuch/quinn.git", default-features = false }
 quinn-proto = { branch = "bbrv3", git = "https://github.com/Tipuch/quinn.git", default-features = false }
 quinn-congestions = { git = "https://github.com/proxy-rs/quinn-congestions.git", default-features = false}
