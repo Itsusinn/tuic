@@ -65,6 +65,10 @@ async fn proxy_disconnect_during_handshake_is_not_lost() -> eyre::Result<()> {
 		let mut relay = control.peer_addr()?;
 		relay.set_port(u16::from_be_bytes([associated[8], associated[9]]));
 		let association = UdpSocket::bind("127.0.0.1:0").await?;
+		// A recycled ephemeral relay port can receive a late datagram from a
+		// previous session before the current client's first SOCKS packet.
+		let previous = UdpSocket::bind("127.0.0.1:0").await?;
+		previous.send_to(b"previous session", relay).await?;
 		let mut packet = fast_socks5::new_udp_header(target)?;
 		packet.extend_from_slice(b"after disconnect");
 		association.send_to(&packet, relay).await?;
@@ -75,6 +79,13 @@ async fn proxy_disconnect_during_handshake_is_not_lost() -> eyre::Result<()> {
 		let (len, _) = association.recv_from(&mut buffer).await?;
 		let (_, _, payload) = fast_socks5::parse_udp_request(&buffer[..len]).await?;
 		assert_eq!(payload, b"after disconnect");
+		// Once established, only the association's own socket can forward data.
+		let mut stray = fast_socks5::new_udp_header(target)?;
+		stray.extend_from_slice(b"other socket");
+		previous.send_to(&stray, relay).await?;
+		association.send_to(&packet, relay).await?;
+		let (len, _) = upstream.recv_from(&mut buffer).await?;
+		assert_eq!(&buffer[..len], b"after disconnect");
 		drop(association);
 		proxy.shutdown().await
 	})

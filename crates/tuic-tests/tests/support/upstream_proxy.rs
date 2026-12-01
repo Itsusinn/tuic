@@ -105,7 +105,15 @@ impl Proxy {
 													Err(error) if udp_port_unreachable(&error) => continue,
 													Err(error) => return Err(error.into()),
 												};
-												let (frag, destination, payload) = fast_socks5::parse_udp_request(&request[..len]).await?;
+												if peer.is_some_and(|peer| peer != source) {
+													continue;
+												}
+												let (frag, destination, payload) = match fast_socks5::parse_udp_request(&request[..len]).await {
+													Ok(request) => request,
+													// A reused relay port may receive unrelated traffic before the client binds.
+													Err(_) if peer.is_none() => continue,
+													Err(error) => return Err(error.into()),
+												};
 												assert_eq!(frag, 0);
 												assert!(destination == TargetAddr::Ip(target)
 													|| destination == TargetAddr::Domain("relay-test.invalid".into(), target.port()));
@@ -241,7 +249,6 @@ pub fn relay_for(cfg: &tuic_server::Config, proxy: ProxyConfig) -> eyre::Result<
 		alpn: vec![b"h3".to_vec()],
 		proxy: Some(proxy),
 		heartbeat: Duration::from_millis(100),
-		timeout: Duration::from_secs(2),
 		reconnect_initial_backoff: Duration::from_millis(20),
 		reconnect_max_backoff: Duration::from_millis(100),
 		..Default::default()
