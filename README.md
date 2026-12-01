@@ -1,47 +1,38 @@
 # TUIC
 
-[![Release](https://img.shields.io/github/v/release/Itsusinn/tuic?include_prereleases&label=release)](https://github.com/Itsusinn/tuic/releases)
-[![Rust](https://img.shields.io/badge/rust-1.85.0%2B%20%7C%20edition%202024-blue)](https://github.com/Itsusinn/tuic/blob/main/Cargo.toml)
+[![Release](https://img.shields.io/github/v/release/Itsusinn/tuic?label=release)](https://github.com/Itsusinn/tuic/releases/latest)
 [![Docker](https://img.shields.io/badge/ghcr.io-tuic--server-blue?logo=docker)](https://github.com/Itsusinn/tuic/pkgs/container/tuic-server)
 [![Telegram](https://img.shields.io/badge/Telegram-2CA5E0?logo=telegram&logoColor=white)](https://t.me/gh_rustproxy)
 
-基于 QUIC 的低延迟代理协议实现，提供独立的服务端与客户端。
+TUIC 通过 QUIC 中继 TCP 和 UDP 流量。本仓库源自 `tuic-protocol/tuic`，实现 TUIC v5 协议，提供独立的服务端和客户端。[上游项目](https://github.com/tuic-protocol/tuic) · [中文协议规范](https://rust-proxy.github.io/wind/tuic/) · [English specification](https://rust-proxy.github.io/wind/specs/tuic/)
 
-本仓库 fork 自 [tuic-protocol/tuic](https://github.com/tuic-protocol/tuic)，在保持 TUIC 简洁、低握手开销特性的同时，增加了更完整的部署、路由、安全与可观测能力。
+- **`tuic-server`** 支持 UUID 和密码认证、TLS 证书与 ACME 自动签发、ACL 和 Clash 规则路由、可配置出站及 REST 管理 API。[服务端文档](https://rust-proxy.github.io/tuic/server/)
+- **`tuic-client`** 提供本地 SOCKS5、TCP 和 UDP 端口转发，并支持断线重连。[客户端文档](https://rust-proxy.github.io/tuic/client/)
 
-TUIC 协议的完整定义见[中文规范](https://rust-proxy.github.io/wind/tuic/)。安装、配置与 Docker 部署见[使用文档](https://rust-proxy.github.io/tuic/)，也可用[配置编辑器](https://rust-proxy.github.io/config-editor/)在浏览器本地生成服务端与客户端配置。
+两端均接受 TOML、JSON/JSON5 和 YAML。可以在浏览器中本地生成配置。[服务端配置编辑器](https://rust-proxy.github.io/config-editor/?schema=tuic-server) · [客户端配置编辑器](https://rust-proxy.github.io/config-editor/?schema=tuic-client)
 
-## 从源码构建
+## 快速开始
 
-需要 Rust `1.85.0` 或更高版本、Git，以及目标平台所需的本地构建工具。Wind 框架通过固定 `rev` 的 Git 依赖引入，Cargo 会在首次构建时自行拉取源码，无需初始化子模块：
+按操作系统和 CPU 架构下载对应的程序。[下载稳定版](https://github.com/Itsusinn/tuic/releases/latest) · [全部版本](https://github.com/Itsusinn/tuic/releases)
 
-```console
-git clone https://github.com/Itsusinn/tuic.git
-cd tuic
-cargo build --release --package tuic-server --package tuic-client
-```
+站点手册包含源码构建、服务端与客户端配置，以及 SOCKS5 连通性验证步骤。[快速入门](https://rust-proxy.github.io/tuic/getting-started/) · [Docker 部署](https://rust-proxy.github.io/tuic/docker/)
 
 ## 测试与开发
 
+工作区包含 `tuic-server`、`tuic-client` 和 `tuic-tests`。`tuic-tests` 覆盖协议行为及端到端代理链路。[测试分类与运行命令](crates/tuic-tests/TESTING.md)
+
 ```console
-cargo fmt --all --check
+cargo +nightly fmt --all --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
-工作区包含以下主要 crate：
-
-- `tuic-server`：服务端程序、TLS、路由、出站与管理 API
-- `tuic-client`：客户端程序、本地 SOCKS5 与端口转发
-- `tuic-tests`：协议与端到端集成测试
-- `wind`：通过固定 `rev` 的 Git 依赖引入的网络代理框架与 TUIC 协议实现
-
-欢迎提交 Issue 和 Pull Request。请从 `main` 分支派生改动并向 `main` 提交；`next` 等开发分支可能发生历史重写。使用 AI 辅助的贡献还须遵循 [LLM.md](LLM.md) 中的披露要求。
+欢迎提交 Issue 和 Pull Request。请从 `main` 创建分支并向 `main` 提交 PR。`next` 等开发分支的提交历史可能重写。使用 AI 辅助时，请遵循仓库的披露要求。[LLM.md](LLM.md)
 
 ## 致谢
 
-感谢原始 [TUIC 项目](https://github.com/tuic-protocol/tuic)、[Wind](https://github.com/rust-proxy/wind) 及所有[贡献者](https://github.com/Itsusinn/tuic/graphs/contributors)。
+感谢原始 TUIC 项目、Wind 框架和所有贡献者。[TUIC](https://github.com/tuic-protocol/tuic) · [Wind](https://github.com/rust-proxy/wind) · [贡献者](https://github.com/Itsusinn/tuic/graphs/contributors)
 
 ## 许可证
 
-本仓库代码依据 [GNU General Public License v3.0 or later](LICENSE) 发布。
+本仓库代码依据 GNU General Public License v3.0 or later 发布。[许可证全文](LICENSE)
