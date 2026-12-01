@@ -330,6 +330,23 @@ pub struct TlsConfig {
 	pub acme_staging: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CertificateSource {
+	Files,
+	SelfSigned,
+	Acme,
+}
+
+impl TlsConfig {
+	pub(crate) fn certificate_source(&self) -> CertificateSource {
+		match (self.self_sign, self.auto_ssl) {
+			(true, _) => CertificateSource::SelfSigned,
+			(false, true) => CertificateSource::Acme,
+			(false, false) => CertificateSource::Files,
+		}
+	}
+}
+
 /// Binary ECHConfig and raw X25519 key, separate from the TLS certificate key.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1040,7 +1057,7 @@ pub async fn parse_config(cli: Cli, env_state: EnvState) -> eyre::Result<Config>
 
 	// Validate TLS cert/key files exist when they are required (not self-sign,
 	// not ACME — ACME provisions them at runtime).
-	if !config.tls.self_sign && !config.tls.auto_ssl {
+	if config.tls.certificate_source() == CertificateSource::Files {
 		if !config.tls.certificate.as_os_str().is_empty() && !tokio::fs::try_exists(&config.tls.certificate).await? {
 			eyre::bail!("TLS certificate file not found: {}", config.tls.certificate.display());
 		}
@@ -1063,6 +1080,23 @@ mod tests {
 
 	use super::*;
 	use crate::legacy::{AclPortSpec, AclProtocol};
+
+	#[test]
+	fn certificate_source_preserves_self_signed_precedence() {
+		for (self_sign, auto_ssl, expected) in [
+			(false, false, CertificateSource::Files),
+			(false, true, CertificateSource::Acme),
+			(true, false, CertificateSource::SelfSigned),
+			(true, true, CertificateSource::SelfSigned),
+		] {
+			let tls = TlsConfig {
+				self_sign,
+				auto_ssl,
+				..Default::default()
+			};
+			assert_eq!(tls.certificate_source(), expected);
+		}
+	}
 
 	#[tokio::test]
 	async fn ech_config_roundtrip_and_relative_paths() -> eyre::Result<()> {

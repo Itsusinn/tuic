@@ -19,19 +19,30 @@ where
 	F: FnMut() -> Fut,
 	Fut: Future<Output = eyre::Result<()>>,
 {
+	enum Phase {
+		Waiting,
+		Renewing,
+	}
+
+	let mut phase = Phase::Waiting;
 	loop {
-		tokio::select! {
-			biased;
-			_ = cancel.cancelled() => return,
-			_ = tokio::time::sleep(interval) => {},
-		}
-		tokio::select! {
-			biased;
-			_ = cancel.cancelled() => return,
-			result = renew() => if let Err(error) = result {
-				tracing::warn!("[acme] certificate renewal failed; retaining current certificate: {error:#}");
+		phase = match phase {
+			Phase::Waiting => tokio::select! {
+				biased;
+				_ = cancel.cancelled() => return,
+				_ = tokio::time::sleep(interval) => Phase::Renewing,
 			},
-		}
+			Phase::Renewing => tokio::select! {
+				biased;
+				_ = cancel.cancelled() => return,
+				result = renew() => {
+					if let Err(error) = result {
+						tracing::warn!("[acme] certificate renewal failed; retaining current certificate: {error:#}");
+					}
+					Phase::Waiting
+				}
+			},
+		};
 	}
 }
 

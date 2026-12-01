@@ -3,18 +3,19 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
-use wind_core::AppContext;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use wind_core::{App, AppContext, Plugin, Router};
 
-pub(crate) struct Runtime {
+type RunHandle = AbortOnDropHandle<eyre::Result<()>>;
+
+struct TaskScope {
 	ctx: Arc<AppContext>,
-	run_task: Option<JoinHandle<eyre::Result<()>>>,
 	bridge: JoinHandle<()>,
 }
 
-impl Runtime {
+impl TaskScope {
 	/// Establish ownership before plugin construction can spawn any tasks.
-	pub(crate) fn new(ctx: Arc<AppContext>, cancel: CancellationToken) -> Self {
+	fn new(ctx: Arc<AppContext>, cancel: CancellationToken) -> Self {
 		if cancel.is_cancelled() {
 			ctx.token.cancel();
 		}
@@ -25,15 +26,67 @@ impl Runtime {
 				_ = app_token.cancelled() => {},
 			}
 		});
-		Self {
-			ctx,
-			run_task: None,
-			bridge,
+		Self { ctx, bridge }
+	}
+
+	/// Consuming the build scope makes it impossible to launch its run task twice.
+	fn start(self, run: impl Future<Output = eyre::Result<()>> + Send + 'static) -> Runtime {
+		Runtime {
+			scope: self,
+			run_task: Some(AbortOnDropHandle::new(tokio::spawn(run))),
 		}
 	}
 
-	pub(crate) fn start(&mut self, run: impl Future<Output = eyre::Result<()>> + Send + 'static) {
-		self.run_task = Some(tokio::spawn(run));
+	fn cancel(&self) {
+		self.ctx.token.cancel();
+		self.bridge.abort();
+		self.ctx.tasks.close();
+	}
+
+	/// Startup rollback and normal shutdown use the same total drain budget.
+	async fn drain(&self, run_task: Option<RunHandle>) {
+		self.cancel();
+		let _ = tokio::time::timeout(Duration::from_secs(10), async {
+			if let Some(task) = run_task {
+				let _ = task.await;
+			}
+			self.ctx.tasks.wait().await;
+		})
+		.await;
+	}
+}
+
+impl Drop for TaskScope {
+	fn drop(&mut self) {
+		self.cancel();
+	}
+}
+
+pub(crate) struct Runtime {
+	scope: TaskScope,
+	// Present from launch until the result is consumed or shutdown takes ownership.
+	run_task: Option<RunHandle>,
+}
+
+impl Runtime {
+	pub(crate) async fn launch<R: Router>(
+		app: App<R>,
+		plugin: impl Plugin<R>,
+		cancel: CancellationToken,
+		application: &str,
+	) -> eyre::Result<Self> {
+		let scope = TaskScope::new(app.context().clone(), cancel);
+		let built = tokio::select! {
+			result = app.add_plugin(plugin) => result,
+			_ = scope.ctx.token.cancelled() => Err(eyre::eyre!("{application} startup cancelled")),
+		};
+		match built {
+			Ok(app) => Ok(scope.start(app.run())),
+			Err(error) => {
+				scope.drain(None).await;
+				Err(error)
+			}
+		}
 	}
 
 	/// Consume a completed handle so cleanup never polls it a second time.
@@ -43,7 +96,7 @@ impl Runtime {
 		Some(result)
 	}
 
-	pub(crate) async fn exited(&mut self, application: &str) -> eyre::Report {
+	async fn exited(&mut self, application: &str) -> eyre::Report {
 		match self.join_run().await {
 			Some(Ok(Err(error))) => error,
 			Some(Err(error)) => eyre::eyre!("{application} task failed: {error}"),
@@ -56,7 +109,7 @@ impl Runtime {
 		receiver: &mut tokio::sync::watch::Receiver<Option<T>>,
 		application: &str,
 	) -> eyre::Result<T> {
-		let token = self.ctx.token.clone();
+		let token = self.scope.ctx.token.clone();
 		tokio::select! {
 			result = receiver.wait_for(|address| address.is_some()) => {
 				let address = result.map_err(|_| eyre::eyre!("{application} exited before reporting its bound address"))?;
@@ -67,36 +120,8 @@ impl Runtime {
 		}
 	}
 
-	/// Startup rollback and normal shutdown share one total drain budget.
 	pub(crate) async fn shutdown(&mut self) {
-		self.ctx.token.cancel();
-		self.bridge.abort();
-		self.ctx.tasks.close();
-		if tokio::time::timeout(Duration::from_secs(10), async {
-			let _ = self.join_run().await;
-			self.ctx.tasks.wait().await;
-		})
-		.await
-		.is_err()
-		{
-			if let Some(task) = &self.run_task {
-				task.abort();
-			}
-		}
-	}
-}
-
-impl Drop for Runtime {
-	fn drop(&mut self) {
-		// Dropping a startup future cannot await. Cancel tracked tasks
-		// directly; aborting only App::run would detach its
-		// independently spawned tasks.
-		self.ctx.token.cancel();
-		self.ctx.tasks.close();
-		if let Some(task) = &self.run_task {
-			task.abort();
-		}
-		self.bridge.abort();
+		self.scope.drain(self.run_task.take()).await;
 	}
 }
 
@@ -105,7 +130,7 @@ mod tests {
 	use std::{future::pending, net::SocketAddr};
 
 	use tokio::sync::oneshot;
-	use wind_core::{App, Plugin, RouteAction, Router};
+	use wind_core::RouteAction;
 
 	use super::*;
 
@@ -143,10 +168,7 @@ mod tests {
 	}
 
 	async fn build(app: App<TestRouter>, cancel: CancellationToken, plugin: BackgroundPlugin) -> eyre::Result<()> {
-		let mut runtime = Runtime::new(app.context().clone(), cancel);
-		let result = app.add_plugin(plugin).await;
-		runtime.shutdown().await;
-		result.map(|_| ())
+		Runtime::launch(app, plugin, cancel, "test").await.map(|_| ())
 	}
 
 	async fn released(address: SocketAddr) -> eyre::Result<()> {
@@ -233,8 +255,7 @@ mod tests {
 	#[tokio::test]
 	async fn completed_run_handle_is_not_polled_again_during_cleanup() -> eyre::Result<()> {
 		let ctx = Arc::new(AppContext::default());
-		let mut runtime = Runtime::new(ctx, CancellationToken::new());
-		runtime.start(async { Err(eyre::eyre!("startup run failed")) });
+		let mut runtime = TaskScope::new(ctx, CancellationToken::new()).start(async { Err(eyre::eyre!("startup run failed")) });
 		let (_sender, mut receiver) = tokio::sync::watch::channel(None::<SocketAddr>);
 		let result = runtime.bound_address(&mut receiver, "test").await;
 		assert!(result.is_err_and(|error| error.to_string() == "startup run failed"));
@@ -243,12 +264,33 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn dropping_pending_shutdown_aborts_the_run_task() -> eyre::Result<()> {
+		let (started, running) = oneshot::channel();
+		let (held, released) = oneshot::channel::<()>();
+		let scope = TaskScope::new(Arc::new(AppContext::default()), CancellationToken::new());
+		let mut runtime = scope.start(async move {
+			let _held = held;
+			let _ = started.send(());
+			pending().await
+		});
+		tokio::time::timeout(Duration::from_secs(5), running).await??;
+		let mut shutdown = Box::pin(runtime.shutdown());
+		tokio::select! {
+			biased;
+			_ = &mut shutdown => return Err(eyre::eyre!("shutdown completed while the run task was pending")),
+			_ = std::future::ready(()) => {}
+		}
+		drop(shutdown);
+		assert!(tokio::time::timeout(Duration::from_secs(5), released).await?.is_err());
+		Ok(())
+	}
+
+	#[tokio::test]
 	async fn cancellation_ends_an_open_address_handshake() -> eyre::Result<()> {
 		let ctx = Arc::new(AppContext::default());
 		let cancel = CancellationToken::new();
-		let mut runtime = Runtime::new(ctx.clone(), cancel.clone());
 		let token = ctx.token.clone();
-		runtime.start(async move {
+		let mut runtime = TaskScope::new(ctx, cancel.clone()).start(async move {
 			token.cancelled().await;
 			Ok(())
 		});

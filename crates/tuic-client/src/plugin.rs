@@ -3,17 +3,19 @@
 //! Creates a TUIC outbound connection, SOCKS5 inbound (via wind-socks),
 //! tunnel inbounds, and wires them together through App/Plugin builder.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
 use eyre::WrapErr;
 use tokio::sync::watch;
 use wind_base::{LazyOutbound, tunnel::TunnelTcpInbound};
 use wind_core::{App, AppContext, InboundHooks, Outbound, Plugin, Resolver, SystemResolver};
 use wind_socks::inbound::{AuthMode, SocksInbound, SocksInboundOpt};
-use wind_tuic::quinn::outbound::{PeerResolver, QuinnTransportOptions, ReconnectConfig, TuicOutbound, TuicOutboundOpts};
+use wind_tuic::quinn::outbound::{
+	PeerResolver, QuinnTransportOptions, ReconnectConfig, TuicOutbound, TuicOutboundOpts, UdpSocketFactory,
+};
 
 use crate::{
-	config::{BackendMode, Relay},
+	config::{BackendMode, Relay, TcpForward, UdpForward},
 	tls::{TlsConfigError, build_client_config},
 	tunnel::TunnelUdpInbound,
 	upstream_proxy::ProxyChain,
@@ -32,13 +34,10 @@ impl wind_core::Router for ClientRouter {
 	}
 }
 
-/// Resolve the server's socket address and derive the TLS SNI.
+/// Resolve the server address on a direct route.
 ///
-/// Shared by both backends: an explicit `ip` short-circuits DNS, and an
-/// IP-literal server without a configured `sni` falls back to a placeholder
-/// (with a warning) so certificate verification fails loudly rather than
-/// silently accepting the wrong name.
-async fn resolve_peer(relay: &Relay) -> eyre::Result<(SocketAddr, String)> {
+/// An explicit IP short-circuits DNS for both backends.
+async fn resolve_peer(relay: &Relay) -> eyre::Result<SocketAddr> {
 	let server_addr = if let Some(ip) = relay.ip {
 		SocketAddr::new(ip, relay.server.1)
 	} else {
@@ -47,7 +46,7 @@ async fn resolve_peer(relay: &Relay) -> eyre::Result<(SocketAddr, String)> {
 		SocketAddr::new(ip, relay.server.1)
 	};
 
-	Ok((server_addr, server_name(relay)))
+	Ok(server_addr)
 }
 
 fn peer_resolver(relay: &Relay) -> Option<PeerResolver> {
@@ -91,6 +90,78 @@ fn server_name(relay: &Relay) -> String {
 	}
 }
 
+/// A prepared route owns the resources needed throughout the handshake.
+enum RelayPath {
+	Direct { ctx: Arc<AppContext>, peer: SocketAddr },
+	Proxied(ProxyChain),
+}
+
+impl RelayPath {
+	async fn prepare(ctx: Arc<AppContext>, relay: &Relay) -> eyre::Result<Self> {
+		match &relay.proxy {
+			Some(proxy) => Ok(Self::Proxied(ProxyChain::new(&ctx, relay, proxy)?)),
+			None => Ok(Self::Direct {
+				ctx,
+				peer: resolve_peer(relay).await?,
+			}),
+		}
+	}
+
+	fn peer(&self) -> SocketAddr {
+		match self {
+			Self::Direct { peer, .. } => *peer,
+			Self::Proxied(chain) => chain.peer_addr,
+		}
+	}
+
+	async fn connect<F: Future<Output = eyre::Result<ConnectedRelay>>>(
+		self,
+		timeout: Duration,
+		dial: impl FnOnce(Arc<AppContext>, Option<UdpSocketFactory>) -> F,
+	) -> eyre::Result<Arc<dyn Outbound>> {
+		let connected = match &self {
+			Self::Direct { ctx, .. } => dial(ctx.clone(), None).await?,
+			Self::Proxied(chain) => tokio::select! {
+				_ = chain.ctx.token.cancelled() => return Err(eyre::eyre!("proxied TUIC setup cancelled")),
+				result = tokio::time::timeout(timeout, dial(chain.ctx.clone(), Some(chain.socket_factory.clone()))) => {
+					result.wrap_err("proxied TUIC handshake timed out")??
+				}
+			},
+		};
+		let outbound = connected.start_poll().await?;
+		Ok(match self {
+			Self::Direct { .. } => outbound,
+			Self::Proxied(chain) => chain.wrap(outbound),
+		})
+	}
+}
+
+#[cfg(not(target_arch = "loongarch64"))]
+use wind_tuic::quiche::TuicheOutbound;
+
+/// Handshaking alone does not start the relay's heartbeat and stream supervisor.
+enum ConnectedRelay {
+	Quinn(Arc<TuicOutbound>),
+	#[cfg(not(target_arch = "loongarch64"))]
+	Quiche(Arc<TuicheOutbound>),
+}
+
+impl ConnectedRelay {
+	async fn start_poll(self) -> eyre::Result<Arc<dyn Outbound>> {
+		match self {
+			Self::Quinn(outbound) => {
+				outbound.start_poll().await?;
+				Ok(outbound)
+			}
+			#[cfg(not(target_arch = "loongarch64"))]
+			Self::Quiche(outbound) => {
+				outbound.start_poll().await?;
+				Ok(outbound)
+			}
+		}
+	}
+}
+
 /// Build the outbound selected by `backend.mode`.
 async fn build_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<dyn Outbound>> {
 	match relay.backend_mode {
@@ -129,11 +200,8 @@ pub async fn build_quinn_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::R
 
 async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<dyn Outbound>> {
 	install_crypto_provider();
-	let proxy_chain = relay.proxy.as_ref().map(|_| ProxyChain::new(&ctx, &relay)).transpose()?;
-	let (server_addr, sni) = match &proxy_chain {
-		Some(chain) => (chain.peer_addr, server_name(&relay)),
-		None => resolve_peer(&relay).await?,
-	};
+	let path = RelayPath::prepare(ctx, &relay).await?;
+	let sni = server_name(&relay);
 
 	let password: Arc<[u8]> = relay.password.clone();
 
@@ -164,49 +232,38 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 		gso: Some(relay.gso),
 		pmtu: Some(relay.pmtu),
 	};
-	let opts = TuicOutboundOpts {
-		peer_addr: server_addr,
-		peer_resolver: peer_resolver(&relay),
-		sni,
-		auth: (relay.uuid, password),
-		zero_rtt_handshake: relay.zero_rtt_handshake,
-		heartbeat: relay.heartbeat,
-		gc_interval: relay.gc_interval,
-		gc_lifetime: relay.gc_lifetime,
-		skip_cert_verify: relay.skip_cert_verify,
-		alpn: relay
-			.alpn
-			.into_iter()
-			.map(|v| String::from_utf8_lossy(&v).to_string())
-			.collect(),
-		reconnect,
-		client_config: Some(Arc::new(client_config)),
-		congestion_control: relay.congestion_control,
-		max_concurrent_bi_streams: None,
-		max_concurrent_uni_streams: None,
-		send_window: Some(relay.send_window),
-		stream_receive_window: Some(u64::from(relay.receive_window)),
-		max_idle_time: None,
-		udp_relay_mode: relay.udp_relay_mode,
-		socket_factory: proxy_chain.as_ref().map(|chain| chain.socket_factory.clone()),
-	};
-
-	let outbound = match &proxy_chain {
-		Some(chain) => tokio::select! {
-			_ = chain.ctx.token.cancelled() => return Err(eyre::eyre!("proxied TUIC setup cancelled")),
-			result = tokio::time::timeout(relay.timeout, TuicOutbound::new_with_transport(chain.ctx.clone(), opts, transport)) => {
-				result.wrap_err("proxied TUIC handshake timed out")??
-			}
-		},
-		None => TuicOutbound::new_with_transport(ctx, opts, transport).await?,
-	};
-
-	outbound.start_poll().await?;
-
-	Ok(match proxy_chain {
-		Some(chain) => chain.wrap(Arc::new(outbound)),
-		None => Arc::new(outbound) as Arc<dyn Outbound>,
+	let peer_addr = path.peer();
+	path.connect(relay.timeout, |ctx, socket_factory| async move {
+		let opts = TuicOutboundOpts {
+			peer_addr,
+			peer_resolver: peer_resolver(&relay),
+			sni,
+			auth: (relay.uuid, password),
+			zero_rtt_handshake: relay.zero_rtt_handshake,
+			heartbeat: relay.heartbeat,
+			gc_interval: relay.gc_interval,
+			gc_lifetime: relay.gc_lifetime,
+			skip_cert_verify: relay.skip_cert_verify,
+			alpn: relay
+				.alpn
+				.into_iter()
+				.map(|v| String::from_utf8_lossy(&v).to_string())
+				.collect(),
+			reconnect,
+			client_config: Some(Arc::new(client_config)),
+			congestion_control: relay.congestion_control,
+			max_concurrent_bi_streams: None,
+			max_concurrent_uni_streams: None,
+			send_window: Some(relay.send_window),
+			stream_receive_window: Some(u64::from(relay.receive_window)),
+			max_idle_time: None,
+			udp_relay_mode: relay.udp_relay_mode,
+			socket_factory,
+		};
+		let outbound = TuicOutbound::new_with_transport(ctx, opts, transport).await?;
+		Ok(ConnectedRelay::Quinn(Arc::new(outbound)))
 	})
+	.await
 }
 
 /// Build a `wind-tuic` quiche-backend outbound.
@@ -226,17 +283,13 @@ async fn build_quiche_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Resu
 #[cfg(not(target_arch = "loongarch64"))]
 async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<dyn Outbound>> {
 	use wind_tuic::quiche::{
-		ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutbound, TuicheOutboundOpts,
-		UdpRelayMode as QuicheUdpRelayMode,
+		ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutboundOpts, UdpRelayMode as QuicheUdpRelayMode,
 	};
 
 	use crate::utils::UdpRelayMode;
 
-	let proxy_chain = relay.proxy.as_ref().map(|_| ProxyChain::new(&ctx, &relay)).transpose()?;
-	let (peer_addr, sni) = match &proxy_chain {
-		Some(chain) => (chain.peer_addr, server_name(&relay)),
-		None => resolve_peer(&relay).await?,
-	};
+	let path = RelayPath::prepare(ctx, &relay).await?;
+	let sni = server_name(&relay);
 
 	if relay.disable_sni || relay.disable_native_certs || !relay.certificates.is_empty() {
 		eyre::bail!(
@@ -267,7 +320,7 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 			.map(std::fs::read)
 			.transpose()
 			.wrap_err("read ECHConfigList")?,
-		peer_addr,
+		peer_addr: path.peer(),
 		sni,
 		auth: (relay.uuid, relay.password.clone()),
 		verify_certificate: !relay.skip_cert_verify,
@@ -283,21 +336,53 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 		connection,
 	};
 
-	let outbound = match &proxy_chain {
-		Some(chain) => tokio::select! {
-			_ = chain.ctx.token.cancelled() => return Err(eyre::eyre!("proxied TUIC setup cancelled")),
-			result = tokio::time::timeout(relay.timeout, TuicheOutbound::new_with_socket_factory(chain.ctx.clone(), opts, Some(chain.socket_factory.clone()))) => {
-				result.wrap_err("proxied TUIC handshake timed out")??
-			},
-		},
-		None => TuicheOutbound::new(ctx, opts).await?,
-	};
-	outbound.start_poll().await?;
-
-	Ok(match proxy_chain {
-		Some(chain) => chain.wrap(Arc::new(outbound)),
-		None => Arc::new(outbound) as Arc<dyn Outbound>,
+	path.connect(relay.timeout, |ctx, socket_factory| async move {
+		let outbound = TuicheOutbound::new_with_socket_factory(ctx, opts, socket_factory).await?;
+		Ok(ConnectedRelay::Quiche(Arc::new(outbound)))
 	})
+	.await
+}
+
+/// Holds every forwarding socket across relay setup. A failed bind or a
+/// cancelled setup drops the sockets together; registration transfers ownership.
+struct BoundForwarders {
+	tcp: Vec<TunnelTcpInbound>,
+	udp: Vec<TunnelUdpInbound>,
+}
+
+impl BoundForwarders {
+	fn bind(tcp: Vec<TcpForward>, udp: Vec<UdpForward>, ctx: &AppContext) -> eyre::Result<Self> {
+		let mut tcp_inbounds = Vec::new();
+		for entry in tcp {
+			let listen = entry.listen;
+			let inbound = TunnelTcpInbound::bind(listen, entry.remote, ctx.token.clone())
+				.wrap_err_with(|| format!("failed to bind the TCP forward listener {listen}"))?;
+			tcp_inbounds.push(inbound);
+		}
+		let mut udp_inbounds = Vec::new();
+		for entry in udp {
+			let listen = entry.listen;
+			let inbound = TunnelUdpInbound::new(listen, entry.remote, entry.timeout, ctx.token.clone())
+				.wrap_err_with(|| format!("failed to bind the UDP forward listener {listen}"))?;
+			udp_inbounds.push(inbound);
+		}
+		Ok(Self {
+			tcp: tcp_inbounds,
+			udp: udp_inbounds,
+		})
+	}
+
+	fn register(self, mut app: App<ClientRouter>) -> App<ClientRouter> {
+		for inbound in self.tcp {
+			app = app.add_inbound_with(move |_: InboundHooks, _: Arc<AppContext>| inbound);
+		}
+
+		for inbound in self.udp {
+			app = app.add_inbound_with(move |_: InboundHooks, _: Arc<AppContext>| inbound);
+		}
+
+		app
+	}
 }
 
 /// Wind framework plugin that wires a TUIC client's full runtime.
@@ -321,26 +406,16 @@ impl TuicClientPlugin {
 
 impl Plugin<ClientRouter> for TuicClientPlugin {
 	async fn build(self, app: App<ClientRouter>) -> eyre::Result<App<ClientRouter>> {
-		self.cfg.validate()?;
+		let auth = match self.cfg.validate()? {
+			Some(credentials) => AuthMode::Password {
+				username: String::from_utf8_lossy(credentials.username).into_owned(),
+				password: String::from_utf8_lossy(credentials.password).into_owned(),
+			},
+			None => AuthMode::NoAuth,
+		};
 		let ctx = app.context().clone();
 		let local = self.cfg.local;
-		// Bind every forwarder before eager relay setup can start background
-		// tasks. These owned inbounds release their sockets if any later bind
-		// or relay setup fails, and reserve the ports continuously on success.
-		let mut tcp_inbounds = Vec::new();
-		for entry in local.tcp_forward {
-			let listen = entry.listen;
-			let inbound = TunnelTcpInbound::bind(listen, entry.remote, ctx.token.clone())
-				.wrap_err_with(|| format!("failed to bind the TCP forward listener {listen}"))?;
-			tcp_inbounds.push(inbound);
-		}
-		let mut udp_inbounds = Vec::new();
-		for entry in local.udp_forward {
-			let listen = entry.listen;
-			let inbound = TunnelUdpInbound::new(listen, entry.remote, entry.timeout, ctx.token.clone())
-				.wrap_err_with(|| format!("failed to bind the UDP forward listener {listen}"))?;
-			udp_inbounds.push(inbound);
-		}
+		let forwarders = BoundForwarders::bind(local.tcp_forward, local.udp_forward, &ctx)?;
 		let relay = self.cfg.relay;
 		let lazy = relay.lazy;
 		// Kept for the error context below: `relay` is moved into the factory.
@@ -369,13 +444,7 @@ impl Plugin<ClientRouter> for TuicClientPlugin {
 		let app = app.set_router(ClientRouter);
 
 		// SOCKS5 inbound
-		let auth = match (&local.username, &local.password) {
-			(Some(u), Some(p)) => AuthMode::Password {
-				username: String::from_utf8_lossy(u).into_owned(),
-				password: String::from_utf8_lossy(p).into_owned(),
-			},
-			_ => AuthMode::NoAuth,
-		};
+
 		let listen_addr = local.server;
 		let bound_addr = self.bound_addr;
 
@@ -393,18 +462,7 @@ impl Plugin<ClientRouter> for TuicClientPlugin {
 			SocksInbound::new(opts, ctx.token.clone()).with_socket_options(local.dual_stack, local.max_packet_size)
 		});
 
-		// TCP tunnel inbounds
-		let mut app = app;
-		for inbound in tcp_inbounds {
-			app = app.add_inbound_with(move |_: InboundHooks, _: Arc<AppContext>| inbound);
-		}
-
-		// UDP tunnel inbounds
-		for inbound in udp_inbounds {
-			app = app.add_inbound_with(move |_: InboundHooks, _: Arc<AppContext>| inbound);
-		}
-
-		Ok(app)
+		Ok(forwarders.register(app))
 	}
 }
 
@@ -448,7 +506,7 @@ mod tests {
 			(crate::utils::StackPrefer::V6only, false),
 		] {
 			relay.ipstack_prefer = prefer;
-			let (address, _) = resolve_peer(&relay).await?;
+			let address = resolve_peer(&relay).await?;
 			assert_eq!(address.is_ipv4(), ipv4);
 			let resolver = peer_resolver(&relay).ok_or_else(|| eyre::eyre!("missing reconnect resolver"))?;
 			for _ in 0..2 {
@@ -459,13 +517,43 @@ mod tests {
 		}
 		relay.ip = Some("127.0.0.2".parse()?);
 		assert_eq!(
-			resolve_peer(&relay).await?.0.ip(),
+			resolve_peer(&relay).await?.ip(),
 			relay.ip.ok_or_else(|| eyre::eyre!("missing ip"))?
 		);
 		assert!(peer_resolver(&relay).is_none());
 		relay.ip = None;
 		relay.proxy = Some(Default::default());
 		assert!(peer_resolver(&relay).is_none());
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn dropping_proxied_handshake_releases_the_chain_without_cancelling_the_parent() -> eyre::Result<()> {
+		let ctx = Arc::new(AppContext::default());
+		let relay = Relay {
+			proxy: Some(Default::default()),
+			..Default::default()
+		};
+		let path = RelayPath::prepare(ctx.clone(), &relay).await?;
+		let (started, observed) = tokio::sync::oneshot::channel();
+		let limit = Duration::from_secs(5);
+		let mut handshake = Box::pin(path.connect(limit, |ctx, factory| async move {
+			assert!(factory.is_some());
+			let _ = started.send(ctx.token.clone());
+			std::future::pending().await
+		}));
+		let child = tokio::time::timeout(limit, async {
+			tokio::select! {
+				result = observed => Ok(result?),
+				_ = &mut handshake => Err(eyre::eyre!("handshake ended before cancellation")),
+			}
+		})
+		.await??;
+		drop(handshake);
+		tokio::time::timeout(limit, child.cancelled()).await?;
+		ctx.tasks.close();
+		tokio::time::timeout(limit, ctx.tasks.wait()).await?;
+		assert!(!ctx.token.is_cancelled());
 		Ok(())
 	}
 

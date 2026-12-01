@@ -17,7 +17,10 @@ use wind_socks::{
 };
 use wind_tuic::quinn::outbound::UdpSocketFactory;
 
-use crate::{config::Relay, plugin::ClientRouter};
+use crate::{
+	config::{ProxyConfig, Relay},
+	plugin::ClientRouter,
+};
 
 const TUNNEL_TAG: &str = "__GENERATED_CHAINPROXY__tuic";
 const SOCKS_TAG: &str = "SOCKS_UPSTREAM";
@@ -30,8 +33,7 @@ pub(crate) struct ProxyChain {
 }
 
 impl ProxyChain {
-	pub fn new(parent: &AppContext, relay: &Relay) -> eyre::Result<Self> {
-		let proxy = relay.proxy.as_ref().ok_or_else(|| eyre::eyre!("missing upstream proxy"))?;
+	pub fn new(parent: &AppContext, relay: &Relay, proxy: &ProxyConfig) -> eyre::Result<Self> {
 		let ctx = Arc::new(AppContext {
 			tasks: parent.tasks.clone(),
 			token: parent.token.child_token(),

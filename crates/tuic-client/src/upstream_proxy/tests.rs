@@ -6,7 +6,7 @@ use tokio::{
 };
 
 use super::*;
-use crate::config::ProxyConfig;
+
 const LIMIT: Duration = Duration::from_secs(3);
 
 struct TestChain {
@@ -28,16 +28,16 @@ async fn chain(ctx: &AppContext) -> eyre::Result<TestChain> {
 		let control = proto.reply_success(proxy.local_addr()?).await?;
 		Ok((control, proxy))
 	});
+	let proxy = ProxyConfig {
+		server: (address.ip().to_string(), address.port()),
+		..Default::default()
+	};
 	let relay = Relay {
 		server: ("remote.invalid".into(), 443),
 		reconnect: false,
-		proxy: Some(ProxyConfig {
-			server: (address.ip().to_string(), address.port()),
-			..Default::default()
-		}),
 		..Default::default()
 	};
-	let chain = ProxyChain::new(ctx, &relay)?;
+	let chain = ProxyChain::new(ctx, &relay, &proxy)?;
 	let endpoint = UdpSocket::from_std((chain.socket_factory)(chain.peer_addr)?)?;
 	endpoint.connect(chain.peer_addr).await?;
 	endpoint.send(b"initial").await?;

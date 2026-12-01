@@ -6,9 +6,14 @@ use async_trait::async_trait;
 use tokio::sync::Mutex;
 use wind_core::{ConnInfo, ConnectDecision, ConnectionHooks, UserId};
 
+enum Reservation {
+	Pending,
+	Reserved(UserId),
+}
+
 #[derive(Default)]
 struct Reservations {
-	connections: HashMap<u64, Option<UserId>>,
+	connections: HashMap<u64, Reservation>,
 	counts: HashMap<UserId, usize>,
 }
 
@@ -32,7 +37,12 @@ impl ConnectionHooks for PerUserConnectionLimit {
 		if self.maximum > 0 {
 			// Keep pre-auth connections too: a late authentication callback
 			// must not recreate a reservation after disconnect has removed it.
-			self.reservations.lock().await.connections.entry(info.conn_id).or_default();
+			self.reservations
+				.lock()
+				.await
+				.connections
+				.entry(info.conn_id)
+				.or_insert(Reservation::Pending);
 		}
 		ConnectDecision::Accept
 	}
@@ -44,22 +54,21 @@ impl ConnectionHooks for PerUserConnectionLimit {
 		// Reserve under the same lock as the limit check: Wind registers an
 		// authenticated connection only after these hooks have returned.
 		let mut reservations = self.reservations.lock().await;
-		let Some(existing) = reservations.connections.get(&info.conn_id) else {
+		let Reservations { connections, counts } = &mut *reservations;
+		let Some(reservation) = connections.get_mut(&info.conn_id) else {
 			return ConnectDecision::Reject("connection closed before authentication".into());
 		};
-		if let Some(existing) = existing {
-			return if existing == user {
-				ConnectDecision::Accept
-			} else {
-				ConnectDecision::Reject("connection already reserved for another user".into())
-			};
+		match reservation {
+			Reservation::Reserved(existing) if existing == user => return ConnectDecision::Accept,
+			Reservation::Reserved(_) => return ConnectDecision::Reject("connection already reserved for another user".into()),
+			Reservation::Pending => {}
 		}
-		let count = reservations.counts.entry(user.clone()).or_default();
+		let count = counts.entry(user.clone()).or_default();
 		if *count >= self.maximum {
 			return ConnectDecision::Reject("maximum clients per user reached".into());
 		}
 		*count += 1;
-		reservations.connections.insert(info.conn_id, Some(user.clone()));
+		*reservation = Reservation::Reserved(user.clone());
 		ConnectDecision::Accept
 	}
 
@@ -67,7 +76,7 @@ impl ConnectionHooks for PerUserConnectionLimit {
 		// A subsequent hook can veto authentication before Wind publishes the
 		// user, so release by connection id even when the callback has no user.
 		let mut reservations = self.reservations.lock().await;
-		if let Some(Some(user)) = reservations.connections.remove(&info.conn_id)
+		if let Some(Reservation::Reserved(user)) = reservations.connections.remove(&info.conn_id)
 			&& let Some(count) = reservations.counts.get_mut(&user)
 		{
 			*count -= 1;
@@ -142,6 +151,17 @@ mod tests {
 		assert!(limit.on_authenticated(&info(1), &user).await.is_accept());
 		assert!(!limit.on_authenticated(&info(1), &UserId::from("bob")).await.is_accept());
 		assert!(admit(&limit, 2, &user).await.is_accept());
+		assert!(!admit(&limit, 3, &user).await.is_accept());
+	}
+
+	#[tokio::test]
+	async fn pending_connection_can_retry_after_capacity_is_released() {
+		let limit = PerUserConnectionLimit::new(1);
+		let user = UserId::from("alice");
+		assert!(admit(&limit, 1, &user).await.is_accept());
+		assert!(!admit(&limit, 2, &user).await.is_accept());
+		limit.on_disconnect(&info(1), None).await;
+		assert!(limit.on_authenticated(&info(2), &user).await.is_accept());
 		assert!(!admit(&limit, 3, &user).await.is_accept());
 	}
 

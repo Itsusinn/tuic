@@ -32,7 +32,8 @@ use wind_core::{
 
 /// Per-connection metadata stored by [`ConnectionTracker`].
 struct ConnMeta {
-	user: UserId,
+	/// Pending until the authentication hook supplies an identity.
+	user: Option<UserId>,
 	remote: SocketAddr,
 }
 
@@ -66,7 +67,14 @@ impl ConnectionTracker {
 
 	/// Number of live connections for a given user.
 	pub fn count_for(&self, user: &UserId) -> usize {
-		self.inner.iter().filter(|e| e.value().user == *user).count()
+		// Preserve the public empty-ID lookup for pending connections.
+		self.inner
+			.iter()
+			.filter(|e| match &e.value().user {
+				Some(id) => id == user,
+				None => user.as_bytes().is_empty(),
+			})
+			.count()
 	}
 
 	/// Build a map of UUID → Vec<SocketAddr> of live connections.
@@ -75,7 +83,9 @@ impl ConnectionTracker {
 		let uuid_set: HashMap<&[u8], Uuid> = uuid_lookup.keys().map(|u| (u.as_bytes().as_slice(), *u)).collect();
 
 		for entry in self.inner.iter() {
-			if let Some(uuid) = uuid_set.get(entry.value().user.as_bytes()) {
+			if let Some(user) = &entry.value().user
+				&& let Some(uuid) = uuid_set.get(user.as_bytes())
+			{
 				result.entry(*uuid).or_default().push(entry.value().remote);
 			}
 		}
@@ -98,7 +108,7 @@ impl ConnectionHooks for ConnectionTracker {
 		self.inner.insert(
 			info.conn_id,
 			ConnMeta {
-				user: UserId::new(Vec::new()),
+				user: None,
 				remote: info.remote_addr,
 			},
 		);
@@ -107,7 +117,7 @@ impl ConnectionHooks for ConnectionTracker {
 
 	async fn on_authenticated(&self, info: &ConnInfo, user: &UserId) -> ConnectDecision {
 		if let Some(mut entry) = self.inner.get_mut(&info.conn_id) {
-			entry.user = user.clone();
+			entry.user = Some(user.clone());
 		}
 		ConnectDecision::Accept
 	}
@@ -527,6 +537,23 @@ mod tests {
 		assert_eq!(t.len(), 1);
 		t.on_disconnect(&info, None).await;
 		assert_eq!(t.len(), 0);
+	}
+
+	#[tokio::test]
+	async fn tracker_keeps_pending_count_and_ignores_authentication_after_disconnect() -> eyre::Result<()> {
+		let tracker = ConnectionTracker::new();
+		let info = make_conn_info(1, "127.0.0.1:0".parse()?);
+		let empty = UserId::new(Vec::new());
+		let user = UserId::from("alice");
+		tracker.on_connect(&info).await;
+		assert_eq!(tracker.count_for(&empty), 1);
+		assert_eq!(tracker.count_for(&user), 0);
+		tracker.on_authenticated(&info, &user).await;
+		assert_eq!(tracker.count_for(&empty), 0);
+		tracker.on_disconnect(&info, None).await;
+		tracker.on_authenticated(&info, &user).await;
+		assert!(tracker.is_empty());
+		Ok(())
 	}
 
 	#[tokio::test]

@@ -43,8 +43,7 @@ impl ClientGuard {
 impl Drop for ClientGuard {
 	fn drop(&mut self) {
 		self.cancel.cancel();
-		// Runtime's Drop also cancels the internal token and aborts its
-		// handles.
+		// The runtime owns the internal token and its tasks.
 	}
 }
 
@@ -63,18 +62,9 @@ pub async fn run(cfg: Config) -> eyre::Result<ClientGuard> {
 /// bind/unbind race.
 pub async fn run_with_cancel(cfg: Config, cancel: CancellationToken) -> eyre::Result<ClientGuard> {
 	let (addr_tx, mut addr_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
-	let app = App::new();
-	let app_token = app.context().token.clone();
-	let mut runtime = Runtime::new(app.context().clone(), cancel.clone());
-	let startup = async {
-		let app = tokio::select! {
-			result = app.add_plugin(TuicClientPlugin::new(cfg).with_bound_addr(addr_tx)) => result?,
-			_ = app_token.cancelled() => return Err(eyre::eyre!("client startup cancelled")),
-		};
-		runtime.start(async move { app.run().await });
-		runtime.bound_address(&mut addr_rx, "client SOCKS5 inbound").await
-	}
-	.await;
+	let plugin = TuicClientPlugin::new(cfg).with_bound_addr(addr_tx);
+	let mut runtime = Runtime::launch(App::new(), plugin, cancel.clone(), "client").await?;
+	let startup = runtime.bound_address(&mut addr_rx, "client SOCKS5 inbound").await;
 
 	match startup {
 		Ok(socks5_addr) => Ok(ClientGuard {

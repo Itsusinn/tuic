@@ -10,11 +10,11 @@ use eyre::Context;
 use tokio::sync::watch;
 use wind_acme;
 use wind_core::{ActiveConnections, App, AppContext, InboundHooks, Plugin, StaticTuicAuth, StatsCollector, utils::StackPrefer};
-use wind_tuic::quinn::inbound::{TuicInbound, TuicInboundOpts};
+use wind_tuic::quinn::inbound::{TlsProvider, TuicInbound, TuicInboundOpts};
 
 use crate::{
 	Config,
-	config::GeoDataConfig,
+	config::{CertificateSource, GeoDataConfig},
 	connection_limit::PerUserConnectionLimit,
 	restful::{self, ConnectionTracker},
 	wind_adapter::{self, ServerInbound, TuicRouter, load_cert_from_files},
@@ -129,36 +129,29 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 
 		// Hooks: stats + connection tracking + active registry
 		let stats = Arc::new(StatsCollector::new());
-		let active = if cfg.restful.maximum_clients_per_user > 0 || cfg.restful.enabled {
-			Some(ActiveConnections::new())
-		} else {
-			None
-		};
-		let tracker = if cfg.restful.enabled {
-			Some(Arc::new(ConnectionTracker::new()))
-		} else {
-			None
-		};
-
-		let mut app = app;
-		if cfg.restful.maximum_clients_per_user > 0 {
-			app = app.add_connection_hooks(Arc::new(PerUserConnectionLimit::new(cfg.restful.maximum_clients_per_user)));
-		}
-		if let Some(t) = &tracker {
-			app = app.add_connection_hooks(t.clone() as Arc<dyn wind_core::ConnectionHooks>);
+		let mut app = app.set_stats_collector(stats.clone());
+		let maximum = cfg.restful.maximum_clients_per_user;
+		if maximum > 0 {
+			app = app.add_connection_hooks(Arc::new(PerUserConnectionLimit::new(maximum)));
 		}
 
-		// Share the stats collector with the runtime: the inbound hooks write
-		// into the exact instance the RESTful API reads (via
-		// `stats_for_restful` below), keeping traffic accounting on one path.
-		app = app.set_stats_collector(stats.clone());
-
-		// Clone values for closures.
-		let active_for_inbound = active.clone();
-		let stats_for_restful = stats.clone();
-		let tracker_for_restful = tracker.clone();
-		let users_for_restful = cfg.users.clone();
-		let restful_cfg = cfg.restful.clone();
+		// The management handlers read the same resources that the inbound updates.
+		// The admission hook runs before the online tracker sees an authenticated user.
+		let (active_for_inbound, management) = if cfg.restful.enabled {
+			let active = ActiveConnections::new();
+			let tracker = Arc::new(ConnectionTracker::new());
+			app = app.add_connection_hooks(tracker.clone());
+			let state = restful::RestfulState {
+				active: Arc::new(active.clone()),
+				stats: Some(stats),
+				tracker: Some(tracker),
+				secret: cfg.restful.secret.clone(),
+				users: cfg.users.clone(),
+			};
+			(Some(active), Some((cfg.restful.addr, Arc::new(state))))
+		} else {
+			((maximum > 0).then(ActiveConnections::new), None)
+		};
 		let server = cfg.server;
 		let auth_timeout = cfg.auth_timeout;
 		let zero_rtt = cfg.zero_rtt_handshake;
@@ -168,27 +161,19 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		match cfg.backend.mode {
 			crate::config::BackendMode::Quinn => {
 				let quinn = cfg.backend.quinn.clone();
-				let tls_self_sign = cfg.tls.self_sign;
 				let hostname = cfg.tls.hostname.clone();
 				let cert_path = cfg.tls.certificate.clone();
 				let key_path = cfg.tls.private_key.clone();
 				let alpn = cfg.tls.alpn.clone();
-				let auto_ssl = cfg.tls.auto_ssl;
 				let acme_staging = cfg.tls.acme_staging;
 				let acme_email = cfg.tls.acme_email.clone();
 				let masquerade_enabled = cfg.masquerade.enabled;
 				let masquerade_upstream = cfg.masquerade.upstream.clone();
 
-				// ACME: obtain cert resolver outside the non-async closure so
-				// we can call the async `start_acme_with_cert`.  The
-				// resolver is passed into closure via `cert_resolver`; the
-				// `certificate`/`private_key` fields are set to
-				// placeholders — `create_server_config` uses the resolver
-				// when it is `Some`, bypassing the file-based cert path
-				// entirely.
-				let cert_resolver: Option<std::sync::Arc<dyn rustls::server::ResolvesServerCert>> =
-					if auto_ssl && !tls_self_sign {
-						match wind_acme::start_acme_with_cert(
+
+				let tls_provider = match cfg.tls.certificate_source() {
+					CertificateSource::Acme => {
+						let (resolver, _cert_rx) = wind_acme::start_acme_with_cert(
 							app.context().token.child_token(),
 							&hostname,
 							&acme_email,
@@ -196,37 +181,28 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 							!acme_staging,
 						)
 						.await
-						{
-							Ok((resolver, _cert_rx)) => {
-								tracing::info!("[acme] certificate resolver ready for {hostname}");
-								Some(resolver)
-							}
-							Err(e) => {
-								tracing::error!("[acme] failed to start ACME for {hostname}: {e:#}");
-								return Err(e);
-							}
-						}
-					} else {
-						None
-					};
-
-				// Build TLS provider outside the closure so we can use `?` for
-				// error propagation (build now returns Result<App>).
-				let tls_provider: wind_tuic::quinn::inbound::TlsProvider = if let Some(resolver) = cert_resolver {
-					wind_tuic::quinn::inbound::TlsProvider::Resolver(resolver)
-				} else if tls_self_sign {
-					let (certs, key) = generate_self_signed(&hostname).context("self-signed cert generation")?;
-					wind_tuic::quinn::inbound::TlsProvider::Files {
-						certificate: certs,
-						private_key: key,
+						.inspect_err(|e| {
+							tracing::error!("[acme] failed to start ACME for {hostname}: {e:#}");
+						})?;
+						tracing::info!("[acme] certificate resolver ready for {hostname}");
+						TlsProvider::Resolver(resolver)
 					}
-				} else {
-					let (certs, key) = load_cert_from_files(&cert_path, &key_path).with_context(|| {
-						format!("loading TLS cert/key from {} / {}", cert_path.display(), key_path.display())
-					})?;
-					wind_tuic::quinn::inbound::TlsProvider::Files {
-						certificate: certs,
-						private_key: key,
+					CertificateSource::SelfSigned => {
+						let (certificate, private_key) =
+							generate_self_signed(&hostname).context("self-signed cert generation")?;
+						TlsProvider::Files {
+							certificate,
+							private_key,
+						}
+					}
+					CertificateSource::Files => {
+						let (certificate, private_key) = load_cert_from_files(&cert_path, &key_path).with_context(|| {
+							format!("loading TLS cert/key from {} / {}", cert_path.display(), key_path.display())
+						})?;
+						TlsProvider::Files {
+							certificate,
+							private_key,
+						}
 					}
 				};
 
@@ -267,185 +243,45 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 			crate::config::BackendMode::Quiche => eyre::bail!("Quiche is unavailable on LoongArch64; set backend.mode to \"quinn\""),
 			#[cfg(not(target_arch = "loongarch64"))]
 			crate::config::BackendMode::Quiche => {
-				{
-					use wind_tuic::quiche::{CertStore, TuicheInbound};
+				use wind_tuic::quiche::TuicheInbound;
 
-					let opts = quiche_connection_opts(&cfg);
-					let tls_self_sign = cfg.tls.self_sign;
-					let hostname = cfg.tls.hostname.clone();
-					let cert_path = cfg.tls.certificate.clone();
-					let key_path = cfg.tls.private_key.clone();
-					let auto_ssl = cfg.tls.auto_ssl;
-					let acme_staging = cfg.tls.acme_staging;
-					let acme_email = cfg.tls.acme_email.clone();
-					let masquerade_enabled = cfg.masquerade.enabled;
-					let masquerade_upstream = cfg.masquerade.upstream.clone();
-					let users = cfg.users.clone();
+				use crate::quiche_tls::StagedQuicheTls;
 
-					// ACME: provision cert to disk via HTTP-01 so the
-					// file-based quiche backend can consume it.
-					if auto_ssl && !tls_self_sign {
-						match wind_acme::http01::ensure_acme_cert(
-							&hostname,
-							if acme_email.is_empty() { None } else { Some(&acme_email) },
-							&cert_path,
-							&key_path,
-							acme_staging,
+				let opts = quiche_connection_opts(&cfg);
+				let masquerade_enabled = cfg.masquerade.enabled;
+				let masquerade_upstream = cfg.masquerade.upstream.clone();
+				let users = cfg.users.clone();
+				let staged = StagedQuicheTls::prepare(&cfg.tls).await?;
+				let (quiche_cert_path_s, quiche_key_path_s, cert_store) = staged.activate(app.context());
+
+				app = app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
+					let cancel = ctx.token.child_token();
+					ServerInbound::Tuiche(
+						TuicheInbound::new(
+							server,
+							users,
+							opts,
+							quiche_cert_path_s,
+							quiche_key_path_s,
+							cert_store,
+							cancel,
+							masquerade_enabled.then_some(wind_tuic::server::MasqueradeConfig {
+								upstream: masquerade_upstream,
+							}),
+							hooks,
+							active_for_inbound,
+							"tuic".into(),
+							bound_addr.clone(),
 						)
-						.await
-						{
-							Ok(()) => {
-								tracing::info!("[acme] certificate provisioned for {hostname}");
-							}
-							Err(e) => {
-								tracing::error!("[acme] failed to provision certificate for {hostname}: {e:#}");
-								return Err(e);
-							}
-						}
-					}
-
-					// tokio-quiche loads credentials from file
-					// paths, so the private key must be staged
-					// on disk. Use a per-instance directory
-					// that only the server user can enter and
-					// read: a fixed shared path could be
-					// pre-created by another local user, and
-					// concurrent servers would overwrite each
-					// other's certificates.
-					let quiche_dir = quiche_cert_dir();
-					create_private_dir(&quiche_dir)
-						.with_context(|| format!("create quiche cert dir {}", quiche_dir.display()))?;
-					let staged_certs = StagedCertDir(quiche_dir.clone());
-
-					let quiche_cert_path = quiche_dir.join("cert.pem");
-					let quiche_key_path = quiche_dir.join("key.pem");
-
-					if tls_self_sign {
-						let generated = rcgen::generate_simple_self_signed(vec![hostname.clone()])
-							.with_context(|| format!("quiche self-signed cert generation for {hostname}"))?;
-						write_private_file(&quiche_cert_path, generated.cert.pem().as_bytes())
-							.with_context(|| format!("write quiche cert.pem to {}", quiche_cert_path.display()))?;
-						write_private_file(&quiche_key_path, generated.signing_key.serialize_pem().as_bytes())
-							.with_context(|| format!("write quiche key.pem to {}", quiche_key_path.display()))?;
-					} else {
-						// `std::fs::copy` keeps the source mode
-						// and follows a pre-existing
-						// destination, so read once and write
-						// both files with owner-only modes.
-						let cert_bytes = std::fs::read(&cert_path)
-							.with_context(|| format!("read TLS certificate {}", cert_path.display()))?;
-						write_private_file(&quiche_cert_path, &cert_bytes).with_context(|| {
-							format!(
-								"write quiche cert from {} to {}",
-								cert_path.display(),
-								quiche_cert_path.display()
-							)
-						})?;
-						let key_bytes =
-							std::fs::read(&key_path).with_context(|| format!("read TLS private key {}", key_path.display()))?;
-						write_private_file(&quiche_key_path, &key_bytes).with_context(|| {
-							format!(
-								"write quiche key from {} to {}",
-								key_path.display(),
-								quiche_key_path.display()
-							)
-						})?;
-					}
-
-					let cert_pem = std::fs::read(&quiche_cert_path)
-						.with_context(|| format!("read quiche cert.pem {}", quiche_cert_path.display()))?;
-					let key_pem = std::fs::read(&quiche_key_path)
-						.with_context(|| format!("read quiche key.pem {}", quiche_key_path.display()))?;
-					let cert_store =
-						CertStore::from_pem(&cert_pem, &key_pem).map_err(|e| eyre::eyre!("create quiche cert store: {e}"))?;
-
-					let cert_store = if let Some(ech) = &cfg.tls.ech {
-						let config = std::fs::read(&ech.config).wrap_err("read ECH config")?;
-						let key = std::fs::read(&ech.private_key).wrap_err("read ECH private key")?;
-						cert_store.with_ech_key(&config, &key)?
-					} else {
-						cert_store
-					};
-
-					let cleanup_token = app.context().token.child_token();
-					app.context().tasks.spawn(async move {
-						cleanup_token.cancelled().await;
-						drop(staged_certs);
-					});
-
-					if auto_ssl && !tls_self_sign {
-						let store = cert_store.clone();
-						let token = app.context().token.child_token();
-						app.context().tasks.spawn(crate::cert_renewal::run(
-							token,
-							std::time::Duration::from_secs(12 * 60 * 60),
-							move || {
-								let (hostname, email, cert, key, store) = (
-									hostname.clone(),
-									acme_email.clone(),
-									cert_path.clone(),
-									key_path.clone(),
-									store.clone(),
-								);
-								async move {
-									wind_acme::http01::ensure_acme_cert(
-										&hostname,
-										if email.is_empty() { None } else { Some(&email) },
-										&cert,
-										&key,
-										acme_staging,
-									)
-									.await?;
-									crate::cert_renewal::reload(&store, &cert, &key).await
-								}
-							},
-						));
-					}
-
-					let quiche_cert_path_s = quiche_cert_path.to_string_lossy().into_owned();
-					let quiche_key_path_s = quiche_key_path.to_string_lossy().into_owned();
-
-					app = app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
-						let cancel = ctx.token.child_token();
-						ServerInbound::Tuiche(
-							TuicheInbound::new(
-								server,
-								users,
-								opts,
-								quiche_cert_path_s,
-								quiche_key_path_s,
-								cert_store,
-								cancel,
-								masquerade_enabled.then_some(wind_tuic::server::MasqueradeConfig {
-									upstream: masquerade_upstream,
-								}),
-								hooks,
-								active_for_inbound,
-								"tuic".into(),
-								bound_addr.clone(),
-							)
-							.with_auth_timeout(auth_timeout)
-							.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
-						)
-					});
-				}
+						.with_auth_timeout(auth_timeout)
+						.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
+					)
+				});
 			}
 		}
 
 		// RESTful API (spawned as a background task)
-		if restful_cfg.enabled {
-			let rf_active: Arc<dyn restful::KickConnections> = match active {
-				Some(a) => Arc::new(a) as Arc<dyn restful::KickConnections>,
-				None => Arc::new(restful::NoopConnections),
-			};
-			let rf_state = Arc::new(restful::RestfulState {
-				active: rf_active,
-				stats: Some(stats_for_restful.clone()),
-				tracker: tracker_for_restful.clone(),
-				secret: restful_cfg.secret.clone(),
-				users: users_for_restful,
-			});
-			let rf_addr = restful_cfg.addr;
+		if let Some((rf_addr, rf_state)) = management {
 			let rf_cancel = app.context().token.child_token();
 			let restful_bound_addr = self.restful_bound_addr;
 			app.context().tasks.spawn(async move {
@@ -456,20 +292,6 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		}
 
 		Ok(app)
-	}
-}
-
-#[cfg(not(target_arch = "loongarch64"))]
-struct StagedCertDir(std::path::PathBuf);
-
-#[cfg(not(target_arch = "loongarch64"))]
-impl Drop for StagedCertDir {
-	fn drop(&mut self) {
-		if let Err(error) = std::fs::remove_dir_all(&self.0) {
-			if error.kind() != std::io::ErrorKind::NotFound {
-				tracing::warn!("failed to remove quiche cert dir {}: {error}", self.0.display());
-			}
-		}
 	}
 }
 
@@ -525,137 +347,6 @@ fn generate_self_signed(
 	let cert_der = rustls::pki_types::CertificateDer::from(generated.cert);
 	let priv_key = rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
 	Ok((vec![cert_der], rustls::pki_types::PrivateKeyDer::Pkcs8(priv_key)))
-}
-
-// Quiche certificate staging (private on-disk key)
-
-/// Directory that holds the PEM files the quiche backend loads at startup.
-///
-/// The name carries a fresh UUID so that two server instances (or two tests in
-/// the same process) never stage their key material at the same path.
-#[cfg(not(target_arch = "loongarch64"))]
-fn quiche_cert_dir() -> std::path::PathBuf {
-	std::env::temp_dir().join(format!("tuic-server-quiche-{}", uuid::Uuid::new_v4()))
-}
-
-/// Create `dir` as a directory only its owner can enter (mode `0o700`).
-///
-/// Deliberately non-recursive and non-idempotent: an existing path is refused
-/// instead of being reused, so the caller never adopts a directory it did not
-/// create.
-#[cfg(all(unix, not(target_arch = "loongarch64")))]
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
-	use std::os::unix::fs::DirBuilderExt;
-
-	std::fs::DirBuilder::new().mode(0o700).create(dir)
-}
-
-/// Create `dir`. Non-Unix hosts have no portable owner-only mode to set, so
-/// this only guarantees the path is new; the platform's temporary directory is
-/// already per-user.
-#[cfg(all(not(unix), not(target_arch = "loongarch64")))]
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
-	std::fs::create_dir(dir)
-}
-
-/// Write `contents` to `path` as a new file only its owner can read (mode
-/// `0o600`).
-///
-/// `create_new` refuses to follow an existing file or symlink at `path`, which
-/// keeps a raced-in path from being overwritten through.
-#[cfg(not(target_arch = "loongarch64"))]
-fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-	use std::io::Write;
-
-	let mut options = std::fs::OpenOptions::new();
-	options.write(true).create_new(true);
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::OpenOptionsExt;
-		options.mode(0o600);
-	}
-	let mut file = options.open(path)?;
-	file.write_all(contents)
-}
-
-#[cfg(all(test, not(target_arch = "loongarch64")))]
-mod tests {
-	use std::fs;
-
-	use super::*;
-
-	#[test]
-	fn staged_certificate_directory_is_removed_on_error() -> eyre::Result<()> {
-		let root = tempfile::tempdir()?;
-		let path = root.path().join("staged");
-		let attempt = || -> eyre::Result<()> {
-			create_private_dir(&path)?;
-			let _guard = StagedCertDir(path.clone());
-			write_private_file(&path.join("cert.pem"), b"test")?;
-			eyre::bail!("simulated key read failure")
-		};
-		assert!(attempt().is_err());
-		assert!(!path.exists());
-		Ok(())
-	}
-
-	#[test]
-	fn quiche_cert_dir_is_unique_per_instance() {
-		let first = quiche_cert_dir();
-		let second = quiche_cert_dir();
-		assert_ne!(first, second, "each server instance needs its own certificate directory");
-		assert_eq!(first.parent(), Some(std::env::temp_dir().as_path()));
-		assert!(
-			first
-				.file_name()
-				.and_then(|name| name.to_str())
-				.is_some_and(|name| name.starts_with("tuic-server-quiche-")),
-			"unexpected certificate directory name: {}",
-			first.display()
-		);
-	}
-
-	#[test]
-	fn create_private_dir_refuses_an_existing_path() {
-		let root = tempfile::tempdir().unwrap();
-		let dir = root.path().join("certs");
-		create_private_dir(&dir).unwrap();
-		assert!(dir.is_dir());
-
-		let err = create_private_dir(&dir).expect_err("reusing an existing directory must fail");
-		assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-	}
-
-	#[test]
-	fn write_private_file_refuses_to_clobber_existing_content() {
-		let root = tempfile::tempdir().unwrap();
-		let key = root.path().join("key.pem");
-		write_private_file(&key, b"first").unwrap();
-
-		let err = write_private_file(&key, b"second").expect_err("overwriting key material must fail");
-		assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-		assert_eq!(fs::read(&key).unwrap(), b"first");
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn private_dir_and_key_are_owner_only() {
-		use std::os::unix::fs::PermissionsExt;
-
-		let root = tempfile::tempdir().unwrap();
-		let dir = root.path().join("certs");
-		create_private_dir(&dir).unwrap();
-		let dir_mode = dir.metadata().unwrap().permissions().mode() & 0o777;
-		assert_eq!(
-			dir_mode, 0o700,
-			"other users must not be able to enter the certificate directory"
-		);
-
-		let key = dir.join("key.pem");
-		write_private_file(&key, b"secret").unwrap();
-		let key_mode = key.metadata().unwrap().permissions().mode() & 0o777;
-		assert_eq!(key_mode, 0o600, "other users must not be able to read the staged private key");
-	}
 }
 
 /// Regression guard for the geodata load: it must not occupy the async runtime

@@ -549,14 +549,22 @@ fn default_lazy() -> bool {
 	true
 }
 
+pub(crate) struct LocalCredentials<'a> {
+	pub username: &'a [u8],
+	pub password: &'a [u8],
+}
+
 impl Config {
-	pub(crate) fn validate(&self) -> eyre::Result<()> {
+	/// Return the complete SOCKS credential pair, if configured, after validating startup options.
+	pub(crate) fn validate(&self) -> eyre::Result<Option<LocalCredentials<'_>>> {
 		if self.relay.ech_config_list.is_some() && self.relay.disable_sni {
 			eyre::bail!("tls.ech_config_list cannot be combined with tls.disable_sni");
 		}
-		if self.local.username.is_some() != self.local.password.is_some() {
-			eyre::bail!("local.username and local.password must be configured together");
-		}
+		let credentials = match (self.local.username.as_deref(), self.local.password.as_deref()) {
+			(None, None) => None,
+			(Some(username), Some(password)) => Some(LocalCredentials { username, password }),
+			_ => eyre::bail!("local.username and local.password must be configured together"),
+		};
 		if self.relay.backend_mode == BackendMode::Quiche
 			&& (self.relay.disable_sni || self.relay.disable_native_certs || !self.relay.certificates.is_empty())
 		{
@@ -564,7 +572,7 @@ impl Config {
 				"quiche does not support tls.disable_sni, tls.disable_native_certs or tls.certificates; use the quinn backend"
 			);
 		}
-		Ok(())
+		Ok(credentials)
 	}
 
 	pub fn parse(cli: Cli, env_state: EnvState) -> eyre::Result<Self> {

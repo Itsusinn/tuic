@@ -48,6 +48,8 @@ LoongArch64 运行 Quinn 测试。其他目标同时测试 Quinn 和 Quiche，�
 
 ## 覆盖索引
 
+启动回滚、监听就绪、连接配额和证书续期的状态转换与代码入口见 [TUIC 应用状态机](../../STATE-MACHINES.md)。
+
 | 入口与模块 | 独立验证的行为 |
 | --- | --- |
 | E2E `ech` | Quiche 服务端搭配 Quinn/Quiche 客户端的 SOCKS5 TCP/UDP 转发、踢线重连和启用会话恢复时的兼容性；Quinn 用例验证证书与内部主机名 |

@@ -11,6 +11,8 @@ mod destination_guard;
 pub mod legacy;
 pub mod log;
 pub mod plugin;
+#[cfg(not(target_arch = "loongarch64"))]
+mod quiche_tls;
 pub mod restful;
 pub mod utils;
 pub mod wind_adapter;
@@ -48,8 +50,7 @@ impl ServerGuard {
 impl Drop for ServerGuard {
 	fn drop(&mut self) {
 		self.cancel.cancel();
-		// Runtime's Drop also cancels the internal token and aborts its
-		// handles.
+		// The runtime owns the internal token and its tasks.
 	}
 }
 
@@ -68,30 +69,23 @@ pub async fn run(cfg: Config) -> eyre::Result<ServerGuard> {
 /// caller can bind to `0.0.0.0:0` and read the OS-assigned port without a
 /// bind/unbind race.
 pub async fn run_with_cancel(cfg: Config, cancel: CancellationToken) -> eyre::Result<ServerGuard> {
-	let restful_enabled = cfg.restful.enabled;
 	let (addr_tx, mut addr_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
-	let (restful_addr_tx, mut restful_addr_rx) = restful::restful_addr_channel();
-	let app = App::new();
-	let app_token = app.context().token.clone();
-	let mut runtime = Runtime::new(app.context().clone(), cancel.clone());
+	let restful_channel = cfg.restful.enabled.then(restful::restful_addr_channel);
+	let plugin = TuicServerPlugin::new(cfg).with_bound_addr(addr_tx);
+	let (plugin, restful_receiver) = match restful_channel {
+		Some((tx, rx)) => (plugin.with_restful_bound_addr(tx), Some(rx)),
+		None => (plugin, None),
+	};
+	let mut runtime = Runtime::launch(App::new(), plugin, cancel.clone(), "server").await?;
 	let startup = async {
-		let app = tokio::select! {
-			result = app.add_plugin(
-				TuicServerPlugin::new(cfg)
-					.with_bound_addr(addr_tx)
-					.with_restful_bound_addr(restful_addr_tx),
-			) => result?,
-			_ = app_token.cancelled() => return Err(eyre::eyre!("server startup cancelled")),
-		};
-		runtime.start(async move { app.run().await });
 		let local_addr = runtime.bound_address(&mut addr_rx, "server TUIC inbound").await?;
 
 		// An enabled management API must publish its socket or bind failure
 		// before startup succeeds. Cancellation also ends this handshake.
-		let restful_addr = if restful_enabled {
+		let restful_addr = if let Some(mut rx) = restful_receiver {
 			Some(
 				runtime
-					.bound_address(&mut restful_addr_rx, "server RESTful API")
+					.bound_address(&mut rx, "server RESTful API")
 					.await?
 					.map_err(|reason| eyre::eyre!("{reason}"))?,
 			)
