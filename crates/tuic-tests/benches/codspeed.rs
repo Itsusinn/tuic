@@ -7,9 +7,9 @@
 //! The suite is layered, because the layers need different instrumentation
 //! modes:
 //!
-//! * **In-process cases** (the TUIC wire codecs in both directions — the `Encoder`/`Decoder` pair and the free `decode_*`
-//!   helpers production actually calls — native-mode UDP fragment reassembly and capacity eviction, legacy ACL parsing and
-//!   lowering, startup configuration parsing) run in every mode, including `memory` under Valgrind.
+//! * **In-process cases** exercise the public TUIC command writers over an in-memory QUIC peer, UDP fragment reassembly and
+//!   capacity eviction, legacy ACL parsing and lowering, and startup configuration parsing. They run in every mode, including
+//!   `memory` under Valgrind.
 //! * **End-to-end cases** (a real `tuic-server` + `tuic-client` pair relaying TCP and a fragmented UDP datagram through a
 //!   loopback SOCKS5 proxy, quinn and quiche backends) are admitted only when `TUIC_BENCH_E2E` is set. A Valgrind-instrumented
 //!   loop cannot complete a QUIC handshake in a usable amount of time, so those cases belong on the self-hosted `walltime`
@@ -27,16 +27,19 @@ use std::{
 };
 
 use criterion::{criterion_group, criterion_main};
-use tokio_util::codec::{Decoder as _, Encoder as _};
 use tuic_server::{
 	config::EnvState as ServerEnvState,
 	legacy::{acl_to_rules, parse_acl_rule, parse_multiline_acl_string},
 };
 use wind_core::types::TargetAddr;
+use wind_quic::QuicSendStream as _;
 use wind_tuic::{
-	proto::{Address, AddressCodec, CmdCodec, CmdType, Command, Header, HeaderCodec},
+	proto::{ClientProtoExt as _, open_connect_stream},
 	udp::{FragmentInfo, FragmentReassemblyBuffer},
 };
+
+#[path = "../tests/support/wire_capture.rs"]
+mod wire_capture;
 
 mod fixtures {
 	//! Parse inputs, taken from the crate fixtures that already gate these
@@ -105,173 +108,63 @@ fn e2e_runtime() -> tokio::runtime::Runtime {
 // TUIC wire codecs
 // ===========================================================================
 
-/// The per-packet header/command/address encode + decode path shared by the
-/// quinn and quiche backends.
-fn bench_wire_codec(c: &mut criterion::Criterion) {
-	let mut group = c.benchmark_group("tuic/proto");
-
-	// `Header` is not `Copy`, and the two-byte construction is part of the
-	// encoder's own cost, so build it per iteration rather than cloning a
-	// captured value.
-	let mut header_codec = HeaderCodec;
-	group.bench_function("header encode+decode", |b| {
-		let mut buf = bytes::BytesMut::with_capacity(2);
-		b.iter(|| {
-			header_codec
-				.encode(Header::new(CmdType::Connect), &mut buf)
-				.unwrap_or_else(|error| panic!("header encode failed: {error}"));
-			let decoded = header_codec
-				.decode(&mut buf)
-				.unwrap_or_else(|error| panic!("header decode failed: {error}"));
-			black_box(decoded)
-		})
-	});
-
-	for (label, address) in [
-		("domain", Address::Domain("benchmark.example.com".to_string(), 8443)),
-		("ipv4", Address::IPv4(Ipv4Addr::new(192, 0, 2, 10), 443)),
-		("ipv6", Address::IPv6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10), 443)),
+/// Measure the public TUIC command writers with an in-memory QUIC peer.
+/// The end-to-end groups below measure the corresponding network receive paths.
+fn bench_command_writes(c: &mut criterion::Criterion) {
+	let mut group = c.benchmark_group("tuic/command-write");
+	let runtime = micro_runtime();
+	let capture = wire_capture::Capture::new(1500);
+	let ipv4 = TargetAddr::IPv4(Ipv4Addr::new(192, 0, 2, 10), 443);
+	for (label, target) in [
+		("domain", TargetAddr::Domain("benchmark.example.com".into(), 8443)),
+		("ipv4", ipv4.clone()),
+		("ipv6", TargetAddr::IPv6(Ipv6Addr::LOCALHOST, 443)),
 	] {
-		let mut address_codec = AddressCodec;
-		group.bench_function(format!("address encode+decode ({label})"), |b| {
-			let mut buf = bytes::BytesMut::with_capacity(32);
+		group.bench_function(format!("connect/{label}"), |b| {
 			b.iter(|| {
-				address_codec
-					.encode(address.clone(), &mut buf)
-					.unwrap_or_else(|error| panic!("address encode failed: {error}"));
-				let decoded = address_codec
-					.decode(&mut buf)
-					.unwrap_or_else(|error| panic!("address decode failed: {error}"));
-				black_box(decoded)
+				let (mut send, _) = runtime.block_on(open_connect_stream(&capture, black_box(&target))).unwrap();
+				send.finish().unwrap();
+				black_box(capture.drain())
 			})
 		});
 	}
 
-	// The address a client sends in a CONNECT/PACKET command, plus the
-	// conversion the server performs before it dials the target.
-	let mut target_codec = AddressCodec;
-	group.bench_function("address decode + to target", |b| {
-		let mut buf = bytes::BytesMut::with_capacity(32);
+	let payload = bytes::Bytes::from(vec![0x42; 1200]);
+	for (label, datagram) in [("stream", false), ("datagram", true)] {
+		group.bench_function(format!("packet/{label}"), |b| {
+			b.iter(|| {
+				runtime
+					.block_on(capture.send_udp(7, 42, &ipv4, black_box(payload.clone()), datagram))
+					.unwrap();
+				black_box(capture.drain())
+			})
+		});
+	}
+
+	let uuid = uuid::Uuid::nil();
+	group.bench_function("authenticate", |b| {
 		b.iter(|| {
-			buf.clear();
-			target_codec
-				.encode(Address::Domain("benchmark.example.com".to_string(), 443), &mut buf)
-				.unwrap_or_else(|error| panic!("address encode failed: {error}"));
-			let decoded = target_codec
-				.decode(&mut buf)
-				.unwrap_or_else(|error| panic!("address decode failed: {error}"));
-			black_box(decoded.map(wind_tuic::proto::address_to_target).and_then(Result::ok))
+			runtime.block_on(capture.send_auth(&uuid, b"bench")).unwrap();
+			black_box(capture.drain())
 		})
 	});
-
-	let mut connect_codec = CmdCodec(CmdType::Connect);
-	group.bench_function("command connect encode+decode", |b| {
-		let mut buf = bytes::BytesMut::with_capacity(8);
+	group.bench_function("dissociate", |b| {
 		b.iter(|| {
-			connect_codec
-				.encode(Command::Connect, &mut buf)
-				.unwrap_or_else(|error| panic!("command encode failed: {error}"));
-			let decoded = connect_codec
-				.decode(&mut buf)
-				.unwrap_or_else(|error| panic!("command decode failed: {error}"));
-			black_box(decoded)
+			runtime.block_on(capture.drop_udp(7)).unwrap();
+			black_box(capture.drain())
 		})
 	});
-
-	let packet = Command::Packet {
-		assoc_id: 7,
-		pkt_id: 42,
-		frag_total: 4,
-		frag_id: 2,
-		size: 1200,
-	};
-	let mut packet_codec = CmdCodec(CmdType::Packet);
-	group.bench_function("command packet encode+decode", |b| {
-		let mut buf = bytes::BytesMut::with_capacity(8);
+	group.bench_function("heartbeat", |b| {
 		b.iter(|| {
-			packet_codec
-				.encode(packet.clone(), &mut buf)
-				.unwrap_or_else(|error| panic!("command encode failed: {error}"));
-			let decoded = packet_codec
-				.decode(&mut buf)
-				.unwrap_or_else(|error| panic!("command decode failed: {error}"));
-			black_box(decoded)
+			runtime.block_on(capture.send_heartbeat()).unwrap();
+			black_box(capture.drain())
 		})
 	});
-
-	let auth = Command::Auth {
-		uuid: uuid::Uuid::nil(),
-		token: [0x5a; 32],
-	};
-	let mut auth_codec = CmdCodec(CmdType::Auth);
-	group.bench_function("command auth encode+decode", |b| {
-		let mut buf = bytes::BytesMut::with_capacity(48);
-		b.iter(|| {
-			auth_codec
-				.encode(auth.clone(), &mut buf)
-				.unwrap_or_else(|error| panic!("command encode failed: {error}"));
-			let decoded = auth_codec
-				.decode(&mut buf)
-				.unwrap_or_else(|error| panic!("command decode failed: {error}"));
-			black_box(decoded)
-		})
-	});
-
-	// The free helpers the server and both front-ends call per command. They
-	// are not the `Decoder` impls above: those serve `FramedRead`-style
-	// consumers and map incomplete input to `Ok(None)`, while production
-	// parses an already-assembled command and maps incomplete input to an
-	// error.
-	let mut header_bytes = bytes::BytesMut::with_capacity(2);
-	header_codec
-		.encode(Header::new(CmdType::Connect), &mut header_bytes)
-		.unwrap_or_else(|error| panic!("header encode failed: {error}"));
-	let header_bytes = header_bytes.freeze();
-	group.bench_function("decode header (production helper)", |b| {
-		b.iter(|| {
-			let mut buf = header_bytes.clone();
-			black_box(
-				wind_tuic::proto::decode_header(&mut buf, "bench")
-					.unwrap_or_else(|error| panic!("header decode failed: {error}")),
-			)
-		})
-	});
-
-	let mut packet_bytes = bytes::BytesMut::with_capacity(8);
-	packet_codec
-		.encode(packet.clone(), &mut packet_bytes)
-		.unwrap_or_else(|error| panic!("command encode failed: {error}"));
-	let packet_bytes = packet_bytes.freeze();
-	group.bench_function("decode packet command (production helper)", |b| {
-		b.iter(|| {
-			let mut buf = packet_bytes.clone();
-			black_box(
-				wind_tuic::proto::decode_command(CmdType::Packet, &mut buf, "bench")
-					.unwrap_or_else(|error| panic!("command decode failed: {error}")),
-			)
-		})
-	});
-
-	let mut address_bytes = bytes::BytesMut::with_capacity(32);
-	let mut address_codec = AddressCodec;
-	address_codec
-		.encode(Address::Domain("benchmark.example.com".to_string(), 443), &mut address_bytes)
-		.unwrap_or_else(|error| panic!("address encode failed: {error}"));
-	let address_bytes = address_bytes.freeze();
-	group.bench_function("decode address (production helper)", |b| {
-		b.iter(|| {
-			let mut buf = address_bytes.clone();
-			black_box(
-				wind_tuic::proto::decode_address(&mut buf, "bench")
-					.unwrap_or_else(|error| panic!("address decode failed: {error}")),
-			)
-		})
-	});
-
 	group.finish();
 }
 
 // ===========================================================================
+
 // Native-mode UDP fragment reassembly
 // ===========================================================================
 
@@ -738,7 +631,7 @@ fn bench_e2e_quiche(c: &mut criterion::Criterion) {
 }
 
 fn all_benches(c: &mut criterion::Criterion) {
-	bench_wire_codec(c);
+	bench_command_writes(c);
 	bench_udp_fragments(c);
 	bench_acl(c);
 	bench_config(c);

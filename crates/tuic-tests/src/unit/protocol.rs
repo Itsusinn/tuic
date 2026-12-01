@@ -1,222 +1,75 @@
-//! Protocol- and config-level tests for the TUIC wire codecs (now part of
-//! `tuic-server` `[backend]` configuration.
-//!
-//! These complement endpoint integration tests and full application E2E tests:
-//!
-//! * The TUIC wire codecs and the free decode helpers now live in `wind-tuic` and are shared verbatim by both the quinn and
-//!   tokio-quiche backends. The tests below pin the on-wire byte layout, verify the codec/decoder paths agree, and exercise the
-//!   error handling that the production read paths rely on.
-//! * The UDP fragment-reassembly state machine (also shared via `wind-tuic`) is driven through a few representative scenarios
-//!   from a consumer crate.
-//! * The new `[backend]` config section (mode + per-backend tuning) is checked for sane defaults and deserialization.
+//! Public TUIC command writers, UDP reassembly and backend configuration.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use bytes::{Buf, Bytes, BytesMut};
-use tokio_util::codec::{Decoder, Encoder};
+use bytes::Bytes;
 use uuid::Uuid;
 use wind_core::types::TargetAddr;
-use wind_tuic::proto::{
-	Address, AddressCodec, CmdCodec, CmdType, Command, Header, HeaderCodec, VER, address_to_target, decode_address,
-	decode_command, decode_header,
-};
+use wind_quic::QuicSendStream as _;
+use wind_tuic::proto::{ClientProtoExt as _, open_connect_stream};
 
-// ---------------------------------------------------------------------------
-// Wire-format stability — lock the exact on-wire byte layout so the
-// tuic-core extraction (and any future codec change) cannot silently alter it.
-// ---------------------------------------------------------------------------
+use super::wire_capture::Capture;
 
-fn encode(header: CmdType, command: Command, address: Option<Address>) -> BytesMut {
-	let mut buf = BytesMut::new();
-	HeaderCodec.encode(Header::new(header), &mut buf).unwrap();
-	CmdCodec(header).encode(command.clone(), &mut buf).unwrap();
-	if let Some(addr) = address.clone() {
-		AddressCodec.encode(addr, &mut buf).unwrap();
-	}
-	let mut decoded = buf.clone();
-	assert_eq!(HeaderCodec.decode(&mut decoded).unwrap().unwrap().command, header);
-	assert_eq!(CmdCodec(header).decode(&mut decoded).unwrap().unwrap(), command);
-	if let Some(addr) = address {
-		assert_eq!(AddressCodec.decode(&mut decoded).unwrap().unwrap(), addr);
-	}
-	assert!(decoded.is_empty());
-	buf
-}
+#[tokio::test]
+async fn connect_writes_tuic_v5_address_then_application_bytes() -> eyre::Result<()> {
+	use tokio::io::AsyncWriteExt as _;
 
-#[test]
-fn wire_format_connect_ipv4_is_stable() {
-	let buf = encode(
-		CmdType::Connect,
-		Command::Connect,
-		Some(Address::IPv4(Ipv4Addr::LOCALHOST, 80)),
-	);
-	// VER(5) CMD(Connect=1) ATYP(IPv4=1) 127.0.0.1 port=80(0x0050)
-	assert_eq!(&buf[..], &[VER, 1, 1, 127, 0, 0, 1, 0, 80]);
-}
-
-#[test]
-fn wire_format_auth_is_stable() {
-	let buf = encode(
-		CmdType::Auth,
-		Command::Auth {
-			uuid: Uuid::from_u128(0),
-			token: [1u8; 32],
-		},
-		None,
-	);
-	let mut expected = vec![VER, 0];
-	expected.extend_from_slice(&[0u8; 16]); // uuid
-	expected.extend_from_slice(&[1u8; 32]); // token
-	assert_eq!(&buf[..], &expected[..]);
-}
-
-#[test]
-fn wire_format_domain_address_is_stable() {
-	let mut buf = BytesMut::new();
-	AddressCodec
-		.encode(Address::Domain("ab.cd".to_string(), 443), &mut buf)
-		.unwrap();
-	// ATYP(Domain=0) LEN(5) "ab.cd" port=443(0x01BB)
-	assert_eq!(&buf[..], &[0, 5, b'a', b'b', b'.', b'c', b'd', 0x01, 0xBB]);
-}
-
-// ---------------------------------------------------------------------------
-// The free `decode_*` helpers (used on the production hot path by both
-// backends) must agree with the `Encoder` codecs for every command/address.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn decode_helpers_agree_with_codecs_for_all_commands() {
-	// Connect + every address type.
-	for addr in [
-		Address::None,
-		Address::IPv4(Ipv4Addr::new(10, 0, 0, 1), 1234),
-		Address::IPv6(Ipv6Addr::LOCALHOST, 8443),
-		Address::Domain("example.test".to_string(), 53),
+	let peer = Capture::new(1200);
+	let mut v6_frame = vec![5, 1, 2];
+	v6_frame.extend_from_slice(&Ipv6Addr::LOCALHOST.octets());
+	v6_frame.extend_from_slice(&8443u16.to_be_bytes());
+	for (target, mut frame) in [
+		(TargetAddr::IPv4(Ipv4Addr::LOCALHOST, 80), vec![5, 1, 1, 127, 0, 0, 1, 0, 80]),
+		(TargetAddr::IPv6(Ipv6Addr::LOCALHOST, 8443), v6_frame),
+		(
+			TargetAddr::Domain("ab.cd".into(), 443),
+			b"\x05\x01\x00\x05ab.cd\x01\xbb".to_vec(),
+		),
 	] {
-		let frame = encode(CmdType::Connect, Command::Connect, Some(addr.clone()));
-		let mut b: Bytes = frame.freeze();
-		let header = decode_header(&mut b, "connect").unwrap();
-		assert_eq!(header.command, CmdType::Connect);
-		assert!(matches!(
-			decode_command(CmdType::Connect, &mut b, "connect").unwrap(),
-			Command::Connect
-		));
-		assert_eq!(decode_address(&mut b, "connect").unwrap(), addr);
-		assert_eq!(b.remaining(), 0, "frame should be fully consumed");
+		let (mut send, _recv) = open_connect_stream(&peer, &target).await?;
+		send.write_all(b"data").await?;
+		send.finish()?;
+		frame.extend_from_slice(b"data");
+		assert_eq!(peer.drain(), [Bytes::from(frame)]);
 	}
+	Ok(())
+}
 
-	// Packet command round-trip via the helper.
-	let frame = encode(
-		CmdType::Packet,
-		Command::Packet {
-			assoc_id: 7,
-			pkt_id: 9,
-			frag_total: 3,
-			frag_id: 1,
-			size: 4,
-		},
-		Some(Address::IPv4(Ipv4Addr::LOCALHOST, 9000)),
+#[tokio::test]
+async fn auth_dissociate_and_heartbeat_match_wire_format() -> eyre::Result<()> {
+	let peer = Capture::new(1200);
+	let uuid = Uuid::from_u128(123);
+	peer.send_auth(&uuid, b"test secret").await?;
+	peer.drop_udp(0x1234).await?;
+	peer.send_heartbeat().await?;
+
+	let mut auth = vec![5, 0];
+	auth.extend_from_slice(uuid.as_bytes());
+	auth.extend_from_slice(&[1; 32]); // The test transport's TLS exporter.
+	assert_eq!(
+		peer.drain(),
+		[
+			Bytes::from(auth),
+			Bytes::from_static(&[5, 3, 0x12, 0x34]),
+			Bytes::from_static(&[5, 4]),
+		]
 	);
-	let mut b: Bytes = {
-		let mut buf = frame;
-		buf.extend_from_slice(b"data"); // 4-byte payload
-		buf.freeze()
-	};
-	let header = decode_header(&mut b, "packet").unwrap();
-	assert_eq!(header.command, CmdType::Packet);
-	let cmd = decode_command(CmdType::Packet, &mut b, "packet").unwrap();
-	let Command::Packet { assoc_id, size, .. } = cmd else {
-		panic!("expected Packet");
-	};
-	assert_eq!(assoc_id, 7);
-	assert_eq!(size, 4);
-	let addr = decode_address(&mut b, "packet").unwrap();
-	assert_eq!(addr, Address::IPv4(Ipv4Addr::LOCALHOST, 9000));
-	assert_eq!(b.remaining(), size as usize);
-	assert_eq!(&b.copy_to_bytes(size as usize)[..], b"data");
-
-	// Dissociate + Heartbeat.
-	let frame = encode(CmdType::Dissociate, Command::Dissociate { assoc_id: 42 }, None);
-	let mut b = frame.freeze();
-	let _ = decode_header(&mut b, "diss").unwrap();
-	assert!(matches!(
-		decode_command(CmdType::Dissociate, &mut b, "diss").unwrap(),
-		Command::Dissociate { assoc_id: 42 }
-	));
-
-	let frame = encode(CmdType::Heartbeat, Command::Heartbeat, None);
-	let mut b = frame.freeze();
-	let header = decode_header(&mut b, "hb").unwrap();
-	assert_eq!(header.command, CmdType::Heartbeat);
+	Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Malformed / truncated input must produce errors, never panics.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn decode_header_rejects_bad_version_and_unknown_command() {
-	// Wrong version byte.
-	let mut b: &[u8] = &[VER + 1, 1];
-	assert!(decode_header(&mut b, "ctx").is_err());
-
-	// Unknown command type (5 is not a defined CmdType).
-	let mut b: &[u8] = &[VER, 5];
-	assert!(decode_header(&mut b, "ctx").is_err());
-
-	// Truncated (only the version byte).
-	let mut b: &[u8] = &[VER];
-	assert!(decode_header(&mut b, "ctx").is_err());
-}
-
-#[test]
-fn decode_command_and_address_reject_truncated_input() {
-	// Auth needs 16 + 32 bytes of body; give it fewer.
-	let mut b: &[u8] = &[0u8; 10];
-	assert!(decode_command(CmdType::Auth, &mut b, "ctx").is_err());
-
-	// Packet command needs 8 bytes.
-	let mut b: &[u8] = &[0u8; 3];
-	assert!(decode_command(CmdType::Packet, &mut b, "ctx").is_err());
-
-	// Domain address (ATYP=0 on the wire) claiming length 5 but with no body.
-	let mut b: &[u8] = &[0, 0x05];
-	assert!(decode_address(&mut b, "ctx").is_err());
-
-	// IPv4 address (ATYP=1) missing the final port byte.
-	let mut b: &[u8] = &[1, 127, 0, 0, 1, 0];
-	assert!(decode_address(&mut b, "ctx").is_err());
-}
-
-// ---------------------------------------------------------------------------
-// TargetAddr <-> Address conversions (shared by both backends).
-// ---------------------------------------------------------------------------
-
-#[test]
-fn target_addr_roundtrips_through_address_and_wire() {
-	let targets = [
-		TargetAddr::IPv4(Ipv4Addr::new(203, 0, 113, 7), 443),
-		TargetAddr::IPv6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 9000),
-		TargetAddr::Domain("proxy.example".to_string(), 8080),
-	];
-	for target in targets {
-		// TargetAddr -> Address -> wire -> Address -> TargetAddr
-		let addr: Address = target.clone().into();
-		let mut buf = BytesMut::new();
-		AddressCodec.encode(addr, &mut buf).unwrap();
-		let mut b = buf.freeze();
-		let decoded = decode_address(&mut b, "rt").unwrap();
-		assert_eq!(address_to_target(decoded).unwrap(), target);
+#[tokio::test]
+async fn packet_on_stream_and_datagram_has_identical_wire_bytes() -> eyre::Result<()> {
+	let peer = Capture::new(1200);
+	let target = TargetAddr::IPv4(Ipv4Addr::LOCALHOST, 9000);
+	let expected = Bytes::from_static(b"\x05\x02\x00\x07\x00\x09\x01\x00\x00\x04\x01\x7f\x00\x00\x01\x23\x28data");
+	for datagram in [true, false] {
+		peer.send_udp(7, 9, &target, Bytes::from_static(b"data"), datagram).await?;
+		assert_eq!(peer.drain(), std::slice::from_ref(&expected));
 	}
+	Ok(())
 }
 
-#[test]
-fn address_none_cannot_become_target() {
-	assert!(address_to_target(Address::None).is_err());
-}
 
-// ---------------------------------------------------------------------------
 // UDP fragment reassembly state machine (shared via wind-tuic), driven from a
 // consumer crate to check the reassembly state machine in isolation.
 // ---------------------------------------------------------------------------

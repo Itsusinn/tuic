@@ -29,8 +29,8 @@ aws-lc-rs = ["wind-tuic/aws-lc-rs", "dep:aws-lc-rs", "rustls/aws-lc-rs", "tuic-c
 masquerade-test = ["dep:reqwest", "dep:http"]
 
 [dependencies]
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "c5385ac907906eaf02249842084fda8f8c66b3ef" }
-wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "c5385ac907906eaf02249842084fda8f8c66b3ef", default-features = false, features = ["quinn"] }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "6353147275656e072d75c877194534a516468f8f" }
+wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "6353147275656e072d75c877194534a516468f8f", default-features = false, features = ["quinn"] }
 tuic-client = { path = "../tuic-client", default-features = false }
 tuic-server = { path = "../tuic-server", default-features = false }
 wind-tuic = { workspace = true, features = ["server", "client", "quinn", "masquerade"] }
@@ -48,7 +48,7 @@ tokio = { version = "1", features = ["full"] }
 aws-lc-rs = { version = "1", default-features = false, optional = true, features = ["prebuilt-nasm"] }
 uuid = "1"
 serde_json = { version = "1", default-features = false, features = ["std"] }
-tokio-util = { version = "0.7", features = ["codec"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 # HTTP/3 client for the masquerade e2e test (tests/e2e/masquerade.rs), behind the
 # `masquerade-test` feature; see that feature's comment for why it cannot be an

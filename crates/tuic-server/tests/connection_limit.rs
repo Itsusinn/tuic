@@ -1,11 +1,17 @@
-//! Exercise the configured admission limit through real TUIC authentication.
+//! Exercise TUIC admission and malformed command handling on a live loopback server.
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use quinn::{Connection, Endpoint};
-use tokio::{io::AsyncReadExt, time::timeout};
+use tokio::{
+	io::{AsyncReadExt, AsyncWriteExt},
+	time::timeout,
+};
 use tuic_server::ServerGuard;
 use uuid::Uuid;
+use wind_core::types::TargetAddr;
+use wind_quic::{QuicSendStream as _, quinn::QuinnConnection};
+use wind_tuic::proto::{ClientProtoExt as _, open_connect_stream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -66,16 +72,8 @@ impl Harness {
 
 	async fn authenticate(&self) -> eyre::Result<Connection> {
 		let connection = timeout(TIMEOUT, self.endpoint.connect(self.server.local_addr, "localhost")?).await??;
-		let mut token = [0; 32];
-		connection
-			.export_keying_material(&mut token, self.user.as_bytes(), self.password.as_bytes())
-			.map_err(|e| eyre::eyre!("export authentication token: {e:?}"))?;
-		let mut frame = vec![wind_tuic::proto::VER, wind_tuic::proto::CmdType::Auth.into()];
-		frame.extend_from_slice(self.user.as_bytes());
-		frame.extend_from_slice(&token);
-		let mut stream = timeout(TIMEOUT, connection.open_uni()).await??;
-		timeout(TIMEOUT, stream.write_all(&frame)).await??;
-		stream.finish()?;
+		let client = QuinnConnection::new(connection.clone());
+		timeout(TIMEOUT, client.send_auth(&self.user, self.password.as_bytes())).await??;
 		Ok(connection)
 	}
 
@@ -108,19 +106,9 @@ async fn assert_admitted(connection: &Connection) -> eyre::Result<()> {
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 	let port = listener.local_addr()?.port();
 	let forward = async {
-		let (mut send, mut recv) = connection.open_bi().await?;
-		let mut frame = vec![
-			wind_tuic::proto::VER,
-			wind_tuic::proto::CmdType::Connect.into(),
-			wind_tuic::proto::AddressType::IPv4.into(),
-			127,
-			0,
-			0,
-			1,
-		];
-		frame.extend_from_slice(&port.to_be_bytes());
-		frame.push(42);
-		send.write_all(&frame).await?;
+		let client = QuinnConnection::new(connection.clone());
+		let (mut send, mut recv) = open_connect_stream(&client, &TargetAddr::IPv4([127, 0, 0, 1].into(), port)).await?;
+		send.write_all(&[42]).await?;
 		let mut marker = [0];
 		recv.read_exact(&mut marker).await?;
 		send.finish()?;
@@ -176,5 +164,79 @@ async fn configured_zero_connection_limit_admits_multiple_connections() -> eyre:
 	assert_admitted(&first).await?;
 	assert_admitted(&second).await?;
 	harness.wait_online(2).await?;
+	Ok(())
+}
+
+#[tokio::test]
+async fn partial_auth_does_not_admit_the_connection() -> eyre::Result<()> {
+	let harness = Harness::new(1, false).await?;
+	let connection = timeout(TIMEOUT, harness.endpoint.connect(harness.server.local_addr, "localhost")?).await??;
+	let mut send = timeout(TIMEOUT, connection.open_uni()).await??;
+	send.write_all(&[5, 0, 0, 0]).await?;
+	send.finish()?;
+	let reason = timeout(2 * TIMEOUT, connection.closed()).await?;
+	assert!(matches!(reason, quinn::ConnectionError::ApplicationClosed(ref close) if close.reason == b"auth timeout"[..]));
+	assert_admitted(&harness.authenticate().await?).await
+}
+
+#[tokio::test]
+async fn unknown_version_or_command_closes_non_masquerade_connection() -> eyre::Result<()> {
+	let harness = Harness::new(0, false).await?;
+	for prefix in [[6, 1], [5, 5]] {
+		let connection = harness.authenticate().await?;
+		assert_admitted(&connection).await?;
+		let (mut send, _recv) = timeout(TIMEOUT, connection.open_bi()).await??;
+		send.write_all(&prefix).await?;
+		send.finish()?;
+		let reason = timeout(TIMEOUT, connection.closed()).await?;
+		assert!(matches!(reason, quinn::ConnectionError::ApplicationClosed(ref close)
+			if close.error_code == 0u32.into() && close.reason.is_empty()));
+	}
+	Ok(())
+}
+
+#[tokio::test]
+async fn invalid_command_streams_do_not_forward_data() -> eyre::Result<()> {
+	let harness = Harness::new(1, false).await?;
+	let connection = harness.authenticate().await?;
+	assert_admitted(&connection).await?;
+	for frame in [
+		&[5][..], // short header
+		&[5, 1, 0, 5],
+		&[5, 1, 1, 127, 0, 0, 1, 0],
+		&[5, 1, 0xff], // incomplete addresses and missing target
+	] {
+		let (mut send, mut recv) = timeout(TIMEOUT, connection.open_bi()).await??;
+		send.write_all(frame).await?;
+		send.finish()?;
+		match timeout(TIMEOUT, recv.read_to_end(1)).await? {
+			Ok(reply) => assert!(reply.is_empty()),
+			Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(_))) => (),
+			Err(other) => return Err(other.into()),
+		}
+	}
+	// An incomplete Packet has a real destination but is missing one payload byte.
+	let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+	let port = receiver.local_addr()?.port();
+	let mut partial = vec![5, 2, 0, 7, 0, 1, 1, 0, 0, 2, 1, 127, 0, 0, 1];
+	partial.extend_from_slice(&port.to_be_bytes());
+	partial.push(41);
+	let mut send = timeout(TIMEOUT, connection.open_uni()).await??;
+	send.write_all(&partial).await?;
+	send.finish()?;
+	let client = QuinnConnection::new(connection);
+	timeout(
+		TIMEOUT,
+		client.send_udp(7, 2, &TargetAddr::IPv4([127, 0, 0, 1].into(), port), vec![42].into(), false),
+	)
+	.await??;
+	let mut buf = [0; 2];
+	let n = timeout(TIMEOUT, receiver.recv(&mut buf)).await??;
+	assert_eq!(&buf[..n], &[42]);
+	assert!(
+		tokio::time::timeout(Duration::from_millis(150), receiver.recv(&mut buf))
+			.await
+			.is_err()
+	);
 	Ok(())
 }

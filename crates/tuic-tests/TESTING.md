@@ -65,7 +65,7 @@ LoongArch64 运行 Quinn 测试。其他目标同时测试 Quinn 和 Quiche，�
 | 集成 `quiche_cert_reload` | 入站端点在热重载后握手提供新证书 |
 | 集成 `graceful_shutdown`、`guard_drop` | 空闲/有连接/有流量时取消、显式 shutdown 清理及异常 Drop 释放资源 |
 | 集成 `echo`、`test_helpers`、`shutdown_config`、`tls_fixture` | 回显辅助函数、目录所有权、证书构造与解析、客户端构建失败 |
-| 单元 `protocol`、`codec_boundaries`、`client_defaults` | wire format、codec/decoder 一致性、重组状态机、字段/域名边界和默认配置 |
+| 单元 `protocol`、`codec_boundaries`、`client_defaults` | 通过公开发送接口捕获并核对 TUIC v5 字节、重组状态机、字段与域名边界、默认配置 |
 | 单元 `ipv6_contract`、`port_audit` | 共享超时常量和编译时嵌入源码的约束检查 |
 
 ## 迁移与去重规则
@@ -75,7 +75,7 @@ LoongArch64 运行 Quinn 测试。其他目标同时测试 Quinn 和 Quiche，�
 - 原 `quinn_zero_rtt.rs`、`quiche_zero_rtt.rs` 合并为 `e2e/zero_rtt_config.rs`，共享连通辅助代码，保留两后端的配置覆盖；真实 early-data 恢复检查留在集成测试。
 - 独立 512B 测试由包含 512B 的载荷矩阵覆盖；仅保留矩阵。
 - 旧 `proxy_config.rs` 由更完整的代理测试覆盖，其专属源码审计随文件移除。混合代理文件按链路与组件协作拆分到两个入口，仅共享 fixture，不复制测试。
-- 旧完整协议 roundtrip 合并进 wire-format/decoder 单元测试，额外校验 codec 解码结果和完整消费；分片字段、数值边界及域名边界保留。
+- 协议单测检查公开接口写出的完整帧。`tuic-server/tests/connection_limit.rs` 通过真实连接检查服务端对无效帧头、缺失地址和截断消息的处理，以及后续合法请求的转发。
 - 同一行为和后端组合只保留一份主要测试。更深层用例中的连通是验证该行为的前置步骤；不同后端、入站方式、TLS 策略和生命周期不因都“能够转发”而视为重复。
 
 新增用例时先确定验证范围，再在 `src/unit/mod.rs` 或对应测试目录的 `main.rs` 注册模块。原 `--test component` 已移除，改用 `--lib` 或 `--test integration`；完整链路改用 `--test e2e`；基础连通统一使用 `--test smoke`。
