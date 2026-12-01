@@ -105,5 +105,5 @@ When changing configuration behavior:
 
 - Do not create commits unless the user explicitly requests one.
 - Non-trivial AI-assisted changes must include the `Assisted-by: AGENT_NAME:MODEL_VERSION` trailer required by `LLM.md`. Place it after any sign-off trailer.
-- Branch changes from `main` and target Pull Requests at `main`; do not use a development branch with rewritable history as a stable base.
+- Target Pull Requests at `main`. Avoid using a development branch with rewritable history as a stable base.
 - Final summaries must identify the areas changed in the TUIC repository, list the validation actually performed, and call out anything left unverified because of platform, network, certificate, or external dependency constraints.
