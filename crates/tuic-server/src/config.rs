@@ -412,7 +412,7 @@ pub struct QuinnConfig {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuicheConfig {
-	pub congestion_control: CongestionControlConfig,
+	pub congestion_control: QuicheCongestionControlConfig,
 
 	/// Maximum tracked sent packets per connection. Omit to use quiche's default.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -529,6 +529,15 @@ pub struct CongestionControlConfig {
 	pub controller: CongestionController,
 	#[educe(Default = 1048576)]
 	pub initial_window: u64,
+}
+
+#[derive(Deserialize, Serialize, Default, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuicheCongestionControlConfig {
+	pub controller: CongestionController,
+	/// Bytes, rounded down to whole send packets (1 to 20,000). Omit for the backend default.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub initial_window: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize, Educe, Clone)]
@@ -1556,6 +1565,9 @@ max_concurrent_bi_streams = 50
 zero_rtt = true
 max_idle_time = "45s"
 max_outstanding_sent_packets = 100000
+
+[backend.quiche.congestion_control]
+initial_window = 40500
 "#;
 		let result = test_parse_config(config, ".toml").await.unwrap();
 		assert_eq!(result.backend.mode, BackendMode::Quiche);
@@ -1565,16 +1577,20 @@ max_outstanding_sent_packets = 100000
 		assert_eq!(result.backend.quiche.max_idle_time, Duration::from_secs(45));
 		let quiche = &result.backend.quiche;
 		assert_eq!(quiche.max_outstanding_sent_packets.map(|n| n.get()), Some(100_000));
+		assert_eq!(quiche.congestion_control.initial_window, Some(40_500));
 		#[cfg(not(target_arch = "loongarch64"))]
 		{
 			let opts = crate::plugin::quiche_connection_opts(&result);
 			assert_eq!(opts.cc.max_outstanding_sent_packets, quiche.max_outstanding_sent_packets);
+			assert_eq!(opts.cc.initial_cwnd_bytes, Some(40_500));
 		}
 		let roundtrip: QuicheConfig = toml::from_str(&toml::to_string(quiche).unwrap()).unwrap();
 		assert_eq!(roundtrip.max_outstanding_sent_packets, quiche.max_outstanding_sent_packets);
+		assert_eq!(roundtrip.congestion_control.initial_window, Some(40_500));
 		assert!(toml::from_str::<QuicheConfig>("max_outstanding_sent_packets = 0").is_err());
 		let defaults = QuicheConfig::default();
 		assert!(defaults.max_outstanding_sent_packets.is_none());
+		assert!(defaults.congestion_control.initial_window.is_none());
 	}
 
 	#[tokio::test]

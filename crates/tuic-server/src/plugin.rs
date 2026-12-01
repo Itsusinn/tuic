@@ -63,6 +63,7 @@ pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::Connect
 		receive_window: quiche.receive_window,
 		congestion_control: quiche.congestion_control.controller.into(),
 		cc: wind_tuic::CongestionTuning {
+			initial_cwnd_bytes: quiche.congestion_control.initial_window,
 			max_outstanding_sent_packets: quiche.max_outstanding_sent_packets,
 			..Default::default()
 		},
