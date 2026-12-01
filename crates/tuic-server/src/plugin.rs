@@ -52,6 +52,30 @@ impl TuicServerPlugin {
 	}
 }
 
+#[cfg(not(target_arch = "loongarch64"))]
+pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::ConnectionOpts {
+	let quiche = &cfg.backend.quiche;
+	wind_tuic::quiche::ConnectionOpts {
+		max_idle_timeout: quiche.max_idle_time,
+		max_concurrent_bi_streams: quiche.max_concurrent_bi_streams,
+		max_concurrent_uni_streams: quiche.max_concurrent_uni_streams,
+		send_window: quiche.send_window,
+		receive_window: quiche.receive_window,
+		congestion_control: quiche.congestion_control.controller.into(),
+		cc: wind_tuic::CongestionTuning {
+			max_outstanding_sent_packets: quiche.max_outstanding_sent_packets,
+			..Default::default()
+		},
+		enable_0rtt: quiche.zero_rtt || cfg.zero_rtt_handshake,
+		alpn: if cfg.tls.alpn.is_empty() {
+			vec![b"h3".to_vec()]
+		} else {
+			cfg.tls.alpn.iter().map(|s| s.as_bytes().to_vec()).collect()
+		},
+		..Default::default()
+	}
+}
+
 impl Plugin<TuicRouter> for TuicServerPlugin {
 	async fn build(self, app: App<TuicRouter>) -> eyre::Result<App<TuicRouter>> {
 		let mut cfg = self.cfg;
@@ -243,9 +267,9 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 			#[cfg(not(target_arch = "loongarch64"))]
 			crate::config::BackendMode::Quiche => {
 				{
-					use wind_tuic::quiche::{CertStore, ConnectionOpts, TuicheInbound};
+					use wind_tuic::quiche::{CertStore, TuicheInbound};
 
-					let quiche_cfg = cfg.backend.quiche.clone();
+					let opts = quiche_connection_opts(&cfg);
 					let tls_self_sign = cfg.tls.self_sign;
 					let hostname = cfg.tls.hostname.clone();
 					let cert_path = cfg.tls.certificate.clone();
@@ -256,22 +280,6 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 					let masquerade_enabled = cfg.masquerade.enabled;
 					let masquerade_upstream = cfg.masquerade.upstream.clone();
 					let users = cfg.users.clone();
-
-					let opts = ConnectionOpts {
-						max_idle_timeout: quiche_cfg.max_idle_time,
-						max_concurrent_bi_streams: quiche_cfg.max_concurrent_bi_streams,
-						max_concurrent_uni_streams: quiche_cfg.max_concurrent_uni_streams,
-						send_window: quiche_cfg.send_window,
-						receive_window: quiche_cfg.receive_window,
-						congestion_control: quiche_cfg.congestion_control.controller.into(),
-						enable_0rtt: quiche_cfg.zero_rtt || zero_rtt,
-						alpn: if cfg.tls.alpn.is_empty() {
-							vec![b"h3".to_vec()]
-						} else {
-							cfg.tls.alpn.iter().map(|s| s.as_bytes().to_vec()).collect()
-						},
-						..Default::default()
-					};
 
 					// ACME: provision cert to disk via HTTP-01 so the
 					// file-based quiche backend can consume it.
