@@ -4,7 +4,7 @@
 [![Docker](https://img.shields.io/badge/ghcr.io-tuic--server-blue?logo=docker)](https://github.com/Itsusinn/tuic/pkgs/container/tuic-server)
 [![Telegram](https://img.shields.io/badge/Telegram-2CA5E0?logo=telegram&logoColor=white)](https://t.me/gh_rustproxy)
 
-TUIC 通过 QUIC 中继 TCP 和 UDP 流量。本仓库源自 `tuic-protocol/tuic`，实现 TUIC v5 协议，提供独立的服务端和客户端。[上游项目](https://github.com/tuic-protocol/tuic) · [中文协议规范](https://rust-proxy.github.io/wind/protocols/tuic/) · [English specification](https://rust-proxy.github.io/wind/en/protocols/tuic/)
+TUIC 通过 QUIC 中继 TCP 和 UDP 流量。本仓库源自 `tuic-protocol/tuic`，实现 TUIC v5 协议，提供独立的服务端和客户端。[上游项目](https://github.com/tuic-protocol/tuic) · [中文协议规范](https://rust-proxy.github.io/wind/zh/protocols/tuic/) · [English specification](https://rust-proxy.github.io/wind/en/protocols/tuic/)
 
 - **`tuic-server`** 支持 UUID 和密码认证、TLS 证书与 ACME 自动签发、ACL 和 Clash 规则路由、可配置出站及 REST 管理 API。[服务端文档](https://rust-proxy.github.io/tuic/server/)
 - **`tuic-client`** 提供本地 SOCKS5、TCP 和 UDP 端口转发，并支持断线重连。[客户端文档](https://rust-proxy.github.io/tuic/client/)
