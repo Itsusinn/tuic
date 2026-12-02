@@ -9,7 +9,7 @@ TUIC 协议服务端实现。
 - Docker 部署：<https://rust-proxy.github.io/tuic/docker/>
 - 配置编辑器：<https://rust-proxy.github.io/config-editor/?schema=tuic-server>
 
-协议规范见 <https://rust-proxy.github.io/wind/tuic/>。
+协议规范见 <https://rust-proxy.github.io/wind/protocols/tuic/>。
 
 ## 许可证
 
