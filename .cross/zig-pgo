@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Zig 0.11 treats the symbol following rustc's standalone -u as an input file.
+args=()
+while (( $# )); do
+    if [[ $1 == -u && ${2-} == __llvm_profile_runtime ]]; then
+        args+=("-Wl,-u,__llvm_profile_runtime")
+        shift 2
+    else
+        args+=("$1")
+        shift
+    fi
+done
+exec zig "${args[@]}"
