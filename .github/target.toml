@@ -26,7 +26,6 @@ release-name = "x86_64-linux"
 pgo-train = ".github/pgo/train.py"
 tool = "cross"
 extra-args = "--features jemallocator"
-zig = "2.17"
 
 # 32-bit Linux (GNU)
 [[target]]

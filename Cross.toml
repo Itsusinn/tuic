@@ -19,14 +19,6 @@ passthrough = [
     "SCCACHE_DIR",
 ]
 
-# The Zig image needs the linker spelling of rustc's PGO runtime symbol.
-[target.x86_64-unknown-linux-gnu.env]
-volumes = [
-    "/tmp=/tmp",
-    "/var/run/docker.sock=/var/run/docker.sock",
-    "CARGO_ZIGBUILD_ZIG_COMMAND=.cross/zig-pgo",
-]
-
 # Run i686 tests through QEMU so socketpair uses the host's native ABI.
 # Hosted x86_64 runners can return ENOSYS for the 32-bit syscall.
 [target.i686-unknown-linux-gnu]

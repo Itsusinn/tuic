@@ -10,7 +10,6 @@ target = "x86_64-unknown-linux-gnu"
 release-name = "x86_64-linux"
 tool = "cross"
 extra-args = "--features jemallocator"
-zig = "2.17"
 
 [[target]]
 os = "ubuntu-latest"
