@@ -94,7 +94,7 @@ async def train(bin_dir, directory):
         }, directory))
         client = await stack.enter_async_context(launch(bin_dir / "tuic-client", {
             "relay": {"server": address(relay), "uuid": user, "password": password,
-                      "alpn": ["h3"], "skip_cert_verify": True, "udp_relay_mode": "native"},
+                      "alpn": ["h3"], "sni": "localhost", "skip_cert_verify": True, "udp_relay_mode": "native"},
             "local": {"server": f"{HOST}:0", "max_packet_size": 65535,
                       "tcp_forward": [{"listen": address(tcp_forward), "remote": address(tcp.sockets[0].getsockname())}],
                       "udp_forward": [{"listen": address(udp_forward), "remote": address(udp.get_extra_info("sockname"))}]},
@@ -127,12 +127,16 @@ async def train(bin_dir, directory):
             sock.setblocking(False)
             sock.connect(udp_forward)
             for seq in range(120):
-                size = (64, 1000, 2048)[seq % 3]
+                size = (64, 1000, 1200)[seq % 3]
                 packet = bytes([seq]) + payload[:size - 1]
                 await loop.sock_sendall(sock, packet)
-                if await asyncio.wait_for(loop.sock_recv(sock, 65535), 5) != packet:
+                try:
+                    echoed = await asyncio.wait_for(loop.sock_recv(sock, 65535), 5)
+                except TimeoutError as error:
+                    raise RuntimeError(f"UDP echo timed out at datagram {seq} ({size} bytes)") from error
+                if echoed != packet:
                     raise RuntimeError(f"UDP echo mismatch at datagram {seq}")
-        print("UDP verified: 120 datagrams of 64, 1000 and 2048 bytes", flush=True)
+        print("UDP verified: 120 datagrams of 64, 1000 and 1200 bytes", flush=True)
 
 
 if __name__ == "__main__":

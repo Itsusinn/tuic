@@ -51,7 +51,8 @@ jobs:
       # writes a fresh cache per target. Keep PR caches small to limit Actions
       # storage growth; main/tag builds keep a larger warm cache.
       sccache-max-size: "${{ github.event_name == 'pull_request' && '150M' || '500M' }}"
-      only-clippy-tests-on-pr: false
+      # The manual PGO check exercises the release binaries in the training step.
+      only-clippy-tests-on-pr: ${{ inputs.verify-pgo == true }}
 
   release:
     name: Release
