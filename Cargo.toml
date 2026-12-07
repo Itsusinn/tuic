@@ -13,10 +13,10 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Itsusinn/tuic"
 
 [workspace.dependencies]
-wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966", default-features = false }
+wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "c6b1fdf88182136b4993fbadf93450623e7fd2e8", default-features = false }
 quinn = { branch = "bbrv3", git = "https://github.com/Tipuch/quinn.git", default-features = false }
 quinn-proto = { branch = "bbrv3", git = "https://github.com/Tipuch/quinn.git", default-features = false }
-quinn-congestions = { git = "https://github.com/proxy-rs/quinn-congestions.git", default-features = false}
+quinn-congestions = { git = "https://github.com/rust-proxy/quinn-congestions.git", rev = "296cdca16b1459abf390b4e63b78978f414ad5a3", default-features = false }
 
 # Patch into the Wind quiche fork instead of the crates.io releases:
 # `datagram-socket` fixes the musl build with libc >= 0.2.169, and

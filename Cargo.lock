@@ -766,7 +766,7 @@ dependencies = [
  "getrandom 0.4.3",
  "glob",
  "libc",
- "nix",
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "statrs",
@@ -2893,6 +2893,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.1",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+ "memoffset",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3483,7 +3496,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3496,7 +3509,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3650,7 +3663,7 @@ dependencies = [
 [[package]]
 name = "quinn-congestions"
 version = "0.1.0"
-source = "git+https://github.com/proxy-rs/quinn-congestions.git#14757896e9b46883de0f17cef3d65008939f0159"
+source = "git+https://github.com/rust-proxy/quinn-congestions.git?rev=296cdca16b1459abf390b4e63b78978f414ad5a3#296cdca16b1459abf390b4e63b78978f414ad5a3"
 dependencies = [
  "quinn 0.12.0",
  "quinn-proto 0.12.0",
@@ -4307,15 +4320,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "secrecy"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
-dependencies = [
- "zeroize",
-]
 
 [[package]]
 name = "security-framework"
@@ -5053,7 +5057,7 @@ dependencies = [
  "ipnetwork",
  "libc",
  "log",
- "nix",
+ "nix 0.31.3",
  "octets",
  "pin-project",
  "qlog",
@@ -5953,17 +5957,15 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 [[package]]
 name = "wind-acl"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
- "async-trait",
- "derive_more",
  "eyre",
- "ip_network",
  "ipnet",
  "pest",
  "pest_derive",
  "serde",
  "tracing",
+ "vstd",
  "wind-core",
  "wind-geodata",
  "wind-rule",
@@ -5972,7 +5974,7 @@ dependencies = [
 [[package]]
 name = "wind-acme"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "async-trait",
  "axum",
@@ -5995,73 +5997,71 @@ dependencies = [
 [[package]]
 name = "wind-base"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "async-trait",
  "bytes",
  "eyre",
- "nix",
+ "nix 0.32.0",
  "socket2 0.6.5",
  "tokio",
  "tokio-util",
  "tracing",
+ "vstd",
  "wind-core",
 ]
 
 [[package]]
 name = "wind-core"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "async-trait",
  "bytes",
  "bytesize",
  "dashmap",
  "eyre",
- "futures",
- "pin-project",
  "pin-project-lite",
  "portable-atomic",
  "quinn 0.12.0",
- "rand 0.10.4",
  "serde",
- "socket2 0.6.5",
  "tokio",
  "tokio-util",
  "tracing",
  "uuid",
+ "vstd",
  "wind-rule",
 ]
 
 [[package]]
 name = "wind-dns"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "educe",
  "eyre",
  "hickory-resolver",
  "humantime-serde",
  "serde",
- "tokio",
  "wind-core",
 ]
 
 [[package]]
 name = "wind-geodata"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "geosite-rs",
  "memmap2",
  "rkyv",
  "thiserror 2.0.21",
+ "vstd",
 ]
 
 [[package]]
 name = "wind-quic"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "arc-swap",
  "aws-lc-rs",
@@ -6073,7 +6073,6 @@ dependencies = [
  "foreign-types-shared",
  "futures-util",
  "h3",
- "pin-project",
  "quinn 0.12.0",
  "quinn-congestions",
  "rustls",
@@ -6091,7 +6090,7 @@ dependencies = [
 [[package]]
 name = "wind-rule"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "ipnet",
  "regex",
@@ -6100,53 +6099,50 @@ dependencies = [
 [[package]]
 name = "wind-socks"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "eyre",
- "fast-socks5",
- "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "snafu",
  "socket2 0.6.5",
  "tokio",
- "tokio-stream",
  "tokio-util",
  "tracing",
+ "vest",
+ "vest_lib",
+ "vstd",
  "wind-core",
 ]
 
 [[package]]
 name = "wind-tuic"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966#5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966"
+source = "git+https://github.com/rust-proxy/wind?rev=c6b1fdf88182136b4993fbadf93450623e7fd2e8#c6b1fdf88182136b4993fbadf93450623e7fd2e8"
 dependencies = [
  "arc-swap",
  "async-trait",
  "aws-lc-rs",
  "bytes",
  "const-hex",
- "dashmap",
- "enum_dispatch",
  "eyre",
- "futures-util",
  "h3",
  "http",
  "moka",
- "pin-project",
- "portable-atomic",
  "quinn 0.12.0",
  "quinn-congestions",
  "reqwest 0.13.5",
  "rustls",
  "rustls-platform-verifier",
- "secrecy",
  "serde",
  "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "tracing",

@@ -543,7 +543,9 @@ pub struct OutboundRule {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CongestionControlConfig {
+	/// Quinn accepts `bbr`, `bbr3`, `cubic`, `newreno`, `vivace-loss` and `vivace-latency`.
 	pub controller: CongestionController,
+	/// Vivace computes its own initial window from the path MTU.
 	#[educe(Default = 1048576)]
 	pub initial_window: u64,
 }
@@ -1579,6 +1581,16 @@ addr = "   "
 			result.backend.quinn.congestion_control.controller,
 			CongestionController::NewReno
 		);
+
+		for (name, expected) in [
+			("bbr3", CongestionController::Bbr3),
+			("vivace-loss", CongestionController::VivaceLoss),
+			("vivace-latency", CongestionController::VivaceLatency),
+		] {
+			let config = format!("[tls]\nself_sign = true\n[backend.quinn.congestion_control]\ncontroller = '{name}'");
+			let result = test_parse_config(&config, ".toml").await.unwrap();
+			assert_eq!(result.backend.quinn.congestion_control.controller, expected);
+		}
 	}
 
 	#[tokio::test]
