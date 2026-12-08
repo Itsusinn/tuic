@@ -11,6 +11,7 @@ gc_interval = "5s"
 gc_lifetime = "20s"
 
 [tls]
+prefer-post-quantum = true
 alpn = ["h3", "h2"]
 disable_sni = true
 

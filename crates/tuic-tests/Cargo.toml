@@ -29,8 +29,8 @@ aws-lc-rs = ["wind-tuic/aws-lc-rs", "dep:aws-lc-rs", "rustls/aws-lc-rs", "tuic-c
 masquerade-test = ["dep:reqwest", "dep:http"]
 
 [dependencies]
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966" }
-wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "5ca876ae0e96ba2efc3cc2fe7b0d7d7daafb0966", default-features = false, features = ["quinn"] }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
+wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7", default-features = false, features = ["quinn"] }
 tuic-client = { path = "../tuic-client", default-features = false }
 tuic-server = { path = "../tuic-server", default-features = false }
 wind-tuic = { workspace = true, features = ["server", "client", "quinn", "masquerade"] }

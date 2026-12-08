@@ -70,6 +70,7 @@ fn client_builder(relay: &Relay) -> Result<rustls::ConfigBuilder<rustls::ClientC
 	let provider = CryptoProvider::get_default()
 		.cloned()
 		.ok_or(TlsConfigError::NoCryptoProvider)?;
+	let provider = wind_tuic::quinn::provider_with_pq_preference(provider, relay.prefer_post_quantum)?;
 	let builder = rustls::ClientConfig::builder_with_provider(provider);
 	if let Some(path) = &relay.ech_config_list {
 		#[cfg(feature = "aws-lc-rs")]
@@ -349,6 +350,29 @@ mod tests {
 			certificates,
 			..Default::default()
 		}
+	}
+
+	#[test]
+	fn prefer_post_quantum_applies_to_custom_client_config() -> eyre::Result<()> {
+		install_provider();
+		let original = CryptoProvider::get_default().ok_or(TlsConfigError::NoCryptoProvider)?;
+		let mut relay = relay_with(Vec::new(), Vec::new());
+		relay.prefer_post_quantum = false;
+		assert!(Arc::ptr_eq(build_client_config(&relay)?.crypto_provider(), original));
+
+		relay.prefer_post_quantum = true;
+		let preferred = build_client_config(&relay);
+		let hybrid = rustls::NamedGroup::X25519MLKEM768;
+		if original.kx_groups.iter().any(|group| group.name() == hybrid) {
+			assert_eq!(
+				preferred?.crypto_provider().kx_groups.first().map(|group| group.name()),
+				Some(hybrid)
+			);
+		} else {
+			// A ring-only provider must not silently ignore an explicit request.
+			assert!(matches!(preferred, Err(TlsConfigError::Rustls(_))));
+		}
+		Ok(())
 	}
 
 	#[test]

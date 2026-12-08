@@ -337,7 +337,8 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 	};
 
 	path.connect(relay.timeout, |ctx, socket_factory| async move {
-		let outbound = TuicheOutbound::new_with_socket_factory(ctx, opts, socket_factory).await?;
+		let outbound =
+			TuicheOutbound::new_with_socket_factory_and_pq(ctx, opts, socket_factory, relay.prefer_post_quantum).await?;
 		Ok(ConnectedRelay::Quiche(Arc::new(outbound)))
 	})
 	.await
