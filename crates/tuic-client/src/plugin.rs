@@ -179,10 +179,7 @@ async fn build_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<
 fn install_crypto_provider() {
 	static PROVIDER_INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 	PROVIDER_INSTALLED.get_or_init(|| {
-		#[cfg(feature = "aws-lc-rs")]
 		let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-		#[cfg(feature = "ring")]
-		let _ = rustls::crypto::ring::default_provider().install_default();
 	});
 }
 

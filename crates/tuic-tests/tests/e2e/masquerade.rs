@@ -166,10 +166,10 @@ async fn masquerade_reverse_proxies_http3_probes() -> eyre::Result<()> {
 	// failure to start surfaces as an error here.
 	let server = tuic_server::run(cfg).await?;
 
-	// reqwest as a real HTTP/3 prober. `danger_accept_invalid_certs` because
+	// reqwest as a real HTTP/3 prober. `tls_danger_accept_invalid_certs` because
 	// the server uses a self-signed cert; `http3_prior_knowledge` forces h3.
 	let client = reqwest::Client::builder()
-		.danger_accept_invalid_certs(true)
+		.tls_danger_accept_invalid_certs(true)
 		.http3_prior_knowledge()
 		.build()?;
 

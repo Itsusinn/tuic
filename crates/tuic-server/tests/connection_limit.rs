@@ -25,10 +25,7 @@ struct Harness {
 
 impl Harness {
 	async fn new(maximum: usize, restful: bool) -> eyre::Result<Self> {
-		#[cfg(feature = "aws-lc-rs")]
 		let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-		#[cfg(feature = "ring")]
-		let _ = rustls::crypto::ring::default_provider().install_default();
 		let cert_dir = tempfile::tempdir()?;
 		let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
 		let certificate = cert_dir.path().join("cert.pem");

@@ -51,7 +51,7 @@ os = "ubuntu-latest"
 target = "i686-unknown-linux-musl"
 release-name = "i686-linux-musl"
 tool = "cross"
-extra-args = "--no-default-features --features aws-lc-rs"
+extra-args = "--no-default-features"
 
 # ==================== ARM Linux Targets (GNU) ====================
 
@@ -69,7 +69,7 @@ os = "ubuntu-latest"
 target = "armv7-unknown-linux-gnueabi"
 release-name = "armv7-linux"
 tool = "cross"
-extra-args = "--no-default-features --features aws-lc-rs,jemallocator"
+extra-args = "--no-default-features --features jemallocator"
 
 # ARMv7 Linux (GNU - hard float ABI)
 [[target]]
@@ -77,7 +77,7 @@ os = "ubuntu-latest"
 target = "armv7-unknown-linux-gnueabihf"
 release-name = "armv7-linux-hf"
 tool = "cross"
-extra-args = "--no-default-features --features aws-lc-rs,jemallocator"
+extra-args = "--no-default-features --features jemallocator"
 
 # ==================== ARM Linux Targets (MUSL) ====================
 
@@ -95,7 +95,7 @@ os = "ubuntu-latest"
 target = "armv7-unknown-linux-musleabi"
 release-name = "armv7-linux-musl"
 tool = "cross"
-extra-args = "--no-default-features --features aws-lc-rs"
+extra-args = "--no-default-features"
 
 # ARMv7 Linux (MUSL - hard float ABI, statically linked)
 [[target]]
@@ -103,7 +103,7 @@ os = "ubuntu-latest"
 target = "armv7-unknown-linux-musleabihf"
 release-name = "armv7-linux-muslhf"
 tool = "cross"
-extra-args = "--no-default-features --features aws-lc-rs"
+extra-args = "--no-default-features"
 
 # ==================== Android Targets ====================
 
@@ -114,7 +114,7 @@ target = "aarch64-linux-android"
 release-name = "aarch64-android"
 tool = "cross"
 skip-test = true
-extra-args = "--no-default-features --features aws-lc-rs"
+extra-args = "--no-default-features"
 
 # ==================== Windows Targets ====================
 
@@ -167,7 +167,7 @@ target = "x86_64-unknown-freebsd"
 release-name = "x86_64-freebsd"
 tool = "cross"
 skip-test = true
-extra-args = "--no-default-features --features aws-lc-rs"
+extra-args = "--no-default-features"
 
 # RISC-V 64-bit Linux
 [[target]]
@@ -175,7 +175,7 @@ os = "ubuntu-latest"
 target = "riscv64gc-unknown-linux-gnu"
 release-name = "riscv64gc-linux"
 tool = "cross"
-extra-args = "--no-default-features --features aws-lc-rs,jemallocator"
+extra-args = "--no-default-features --features jemallocator"
 
 # LoongArch 64-bit Linux (Quinn only)
 [[target]]
@@ -184,7 +184,7 @@ target = "loongarch64-unknown-linux-gnu"
 release-name = "loongarch64-linux"
 tool = "cross"
 #skip-test = true
-extra-args = "--no-default-features --features aws-lc-rs"
+extra-args = "--no-default-features"
 
 # # ==================== MIPS Targets ====================
 
@@ -192,7 +192,7 @@ extra-args = "--no-default-features --features aws-lc-rs"
 # [[target]]
 # target = "mips-unknown-linux-musl"
 # tool = "cross"
-# extra-args = "--no-default-features --features ring"
+# extra-args = "--no-default-features"
 # build-std = true
 # #skip-test = true
 
@@ -200,6 +200,6 @@ extra-args = "--no-default-features --features aws-lc-rs"
 # [[target]]
 # target = "mipsel-unknown-linux-musl"
 # tool = "cross"
-# extra-args = "--no-default-features --features ring"
+# extra-args = "--no-default-features"
 # build-std = true
 # #skip-test = true

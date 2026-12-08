@@ -33,10 +33,7 @@ fn server_config(server: SocketAddr, restful: SocketAddr) -> tuic_server::Config
 }
 
 fn install_crypto_provider() {
-	#[cfg(feature = "aws-lc-rs")]
 	let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-	#[cfg(feature = "ring")]
-	let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 /// Read `GET /online` from a RESTful API, if one is listening there.

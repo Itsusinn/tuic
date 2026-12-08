@@ -21,12 +21,7 @@ use uuid::Uuid;
 
 use crate::utils::{CongestionControl, StackPrefer, UdpRelayMode};
 
-/// `aws-lc-rs` provides X25519MLKEM768; `ring` does not, so a build without it
-/// cannot honour an enabled preference and keeps the classical order.
-#[cfg(feature = "aws-lc-rs")]
 const PREFER_POST_QUANTUM_DEFAULT: bool = true;
-#[cfg(not(feature = "aws-lc-rs"))]
-const PREFER_POST_QUANTUM_DEFAULT: bool = false;
 
 /// Environment state for configuration parsing
 #[derive(Debug, Clone, Default)]
@@ -139,7 +134,7 @@ pub struct TlsConfig {
 	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
 	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
 	pub prefer_post_quantum: bool,
-	/// Path to a binary ECHConfigList. Quinn requires the aws-lc-rs feature.
+	/// Path to a binary ECHConfigList.
 	pub ech_config_list: Option<PathBuf>,
 	#[educe(Default(expression = Vec::new()))]
 	pub certificates: Vec<PathBuf>,

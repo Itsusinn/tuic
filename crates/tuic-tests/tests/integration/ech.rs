@@ -16,13 +16,11 @@ async fn ech_quiche_rejection_never_falls_back() -> eyre::Result<()> {
 	rejection_never_falls_back(Backend::Quiche).await
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn ech_quinn_rejection_never_falls_back() -> eyre::Result<()> {
 	rejection_never_falls_back(Backend::Quinn).await
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn ech_quinn_still_verifies_certificate_and_inner_name() -> eyre::Result<()> {
 	install_crypto_provider();

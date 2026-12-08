@@ -13,10 +13,14 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Itsusinn/tuic"
 
 [workspace.dependencies]
-wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928", default-features = false }
-quinn = { rev = "0ebaf7e2c9932e432ef5e7caf916291b02d8277e", git = "https://github.com/Tipuch/quinn.git", default-features = false }
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# Includes the ECH rejection and HRR fixes needed by the ECH client path.
+rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs"] }
+wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532", default-features = false, features = ["aws-lc-rs"] }
+quinn = { rev = "0ebaf7e2c9932e432ef5e7caf916291b02d8277e", git = "https://github.com/Tipuch/quinn.git", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
 quinn-proto = { rev = "0ebaf7e2c9932e432ef5e7caf916291b02d8277e", git = "https://github.com/Tipuch/quinn.git", default-features = false }
-quinn-congestions = { git = "https://github.com/rust-proxy/quinn-congestions.git", rev = "b34c301e4fc0b2c132f417f821f8c96a3505509c", default-features = false }
+quinn-congestions = { git = "https://github.com/rust-proxy/quinn-congestions.git", rev = "e481ba670cdb7cd29f7e48bd65ca590f185c04b3", default-features = false }
 
 # Patch into the Wind quiche fork instead of the crates.io releases:
 # `datagram-socket` fixes the musl build with libc >= 0.2.169, and

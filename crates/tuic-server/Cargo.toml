@@ -12,23 +12,23 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["aws-lc-rs", "quinn"]
-ring = ["wind-tuic/ring", "rustls/ring", "rcgen/ring", "quinn/rustls-ring"]
-aws-lc-rs = ["wind-tuic/aws-lc-rs", "dep:aws-lc-rs", "rustls/aws-lc-rs", "rcgen/aws_lc_rs", "quinn/rustls-aws-lc-rs"]
+default = ["quinn"]
+# Kept for callers that explicitly select the built-in provider.
+aws-lc-rs = []
 jemallocator = ["tikv-jemallocator"]
 quinn = ["wind-tuic/quinn"]
 
 [dependencies]
 
 # Wind framework
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
-wind-base = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
-wind-dns = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
-wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
+wind-base = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
+wind-dns = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
+wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
 wind-tuic = { workspace = true, features = ["server", "quinn", "masquerade"] }
-wind-acme = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928", features = ["http01"] }
-wind-acl = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
-wind-geodata = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
+wind-acme = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532", features = ["http01"] }
+wind-acl = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
+wind-geodata = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
 
 toml = "1.0"
 clap = { version = "4", features = ["derive"] }
@@ -46,10 +46,10 @@ tokio = { version = "1", default-features = false, features = ["io-util", "macro
 tokio-util = { version = "0.7", features = ["rt"] }
 
 # TLS
-rustls = { version = "0.23", default-features = false }
+rustls.workspace = true
 rustls-pemfile = { version = "2", default-features = false, features = ["std"]}
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem"] }
-aws-lc-rs = { version = "1", default-features = false, optional = true, features = ["prebuilt-nasm"] }
+rcgen.workspace = true
+aws-lc-rs.workspace = true
 
 # Serde
 bytes = { version = "1", default-features = false, features = ["std"] }
@@ -91,8 +91,8 @@ rand = "0.10"
 wind-tuic = { workspace = true, features = ["quiche"] }
 
 [dev-dependencies]
-wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928", default-features = false, features = ["quinn"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"]}
+wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532", default-features = false, features = ["quinn"] }
+reqwest = { version = "0.13", default-features = false}
 ip_network = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }

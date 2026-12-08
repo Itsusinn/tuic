@@ -12,17 +12,16 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["aws-lc-rs"]
-ring = ["wind-tuic/ring", "rustls/ring", "quinn/rustls-ring", "rcgen/ring"]
-aws-lc-rs = ["wind-tuic/aws-lc-rs", "dep:aws-lc-rs", "rustls/aws-lc-rs", "quinn/rustls-aws-lc-rs", "rcgen/aws_lc_rs"]
+# Kept for callers that explicitly select the built-in provider.
+aws-lc-rs = []
 jemallocator = ["tikv-jemallocator"]
 
 [dependencies]
 
 # Wind framework
-wind-base = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
-wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "7d14b805b2b4840d88a0f257137f9ad196ed3928" }
+wind-base = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
+wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
 wind-tuic = { workspace = true, features = ["client", "quinn"] }
 
 async-trait = "0.1"
@@ -49,13 +48,12 @@ tokio = { version = "1", default-features = false, features = ["io-util", "macro
 tokio-util = { version = "0.7", default-features = false, features = ["compat", "rt"] }
 
 # TLS
-# Includes the ECH rejection and HRR fixes needed by the ECH client path.
-rustls = { version = "0.23.46", default-features = false }
+rustls.workspace = true
 rustls-native-certs = { version = "0.8", default-features = false }
 rustls-pemfile = { version = "2", default-features = false, features = ["std"] }
 # Built-in Mozilla root set used when `[tls] disable_native_certs = true`.
 webpki-roots = "1"
-aws-lc-rs = { version = "1", default-features = false, optional = true, features = ["prebuilt-nasm"] }
+aws-lc-rs.workspace = true
 
 # Error-handling
 thiserror = { version = "2", default-features = false }
@@ -78,4 +76,4 @@ wind-tuic = { workspace = true, features = ["quiche"] }
 fast-socks5 = { version = "1" }
 tempfile = "3"
 # Self-signed certificates for the `[tls]` trust-store tests.
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem"] }
+rcgen.workspace = true

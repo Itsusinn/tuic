@@ -30,13 +30,11 @@ async fn ech_quiche_with_resumption_enabled() -> eyre::Result<()> {
 	ech_relay(Backend::Quiche, true).await
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn ech_quiche_server_quinn_client_tcp_and_udp() -> eyre::Result<()> {
 	ech_relay(Backend::Quinn, false).await
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn ech_quiche_server_quinn_client_with_resumption_enabled() -> eyre::Result<()> {
 	ech_relay(Backend::Quinn, true).await
@@ -47,7 +45,6 @@ async fn ech_quiche_lazy_config_and_plain_tls() -> eyre::Result<()> {
 	ech_lazy_config_and_plain_tls(Backend::Quiche).await
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn ech_quinn_lazy_config_and_plain_tls() -> eyre::Result<()> {
 	ech_lazy_config_and_plain_tls(Backend::Quinn).await

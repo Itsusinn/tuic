@@ -308,12 +308,7 @@ pub enum BackendMode {
 	Quiche,
 }
 
-/// `aws-lc-rs` provides X25519MLKEM768; `ring` does not, so a build without it
-/// cannot honour an enabled preference and keeps the classical order.
-#[cfg(feature = "aws-lc-rs")]
 const PREFER_POST_QUANTUM_DEFAULT: bool = true;
-#[cfg(not(feature = "aws-lc-rs"))]
-const PREFER_POST_QUANTUM_DEFAULT: bool = false;
 
 fn prefer_post_quantum_is_default(value: &bool) -> bool {
 	*value == PREFER_POST_QUANTUM_DEFAULT

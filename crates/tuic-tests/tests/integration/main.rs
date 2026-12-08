@@ -13,7 +13,6 @@ mod echo;
 mod graceful_shutdown;
 mod guard_drop;
 mod negative_handshake;
-#[cfg(any(feature = "aws-lc-rs", not(target_arch = "loongarch64")))]
 mod post_quantum;
 #[cfg(not(target_arch = "loongarch64"))]
 mod quiche_cert_reload;

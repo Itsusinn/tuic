@@ -62,7 +62,7 @@ If a change involves Wind, run its formatting, Clippy, and test commands separat
 - Preserve protocol compatibility, authentication, TLS verification, 0-RTT security semantics, ACL and routing order, traffic accounting, and graceful shutdown behavior. Do not change defaults unless the task explicitly requires it.
 - LoongArch64 builds use Quinn because BoringSSL does not support the architecture. Other targets compile both backends and select one at runtime. Keep manifests, build commands, and backend tests synchronized.
 - The client supports both Quinn and Quiche. Preserve backend-specific TLS validation.
-- The root workspace defaults to `aws-lc-rs` and retains a `ring` feature. For TLS or crypto-provider changes, check both feature combinations and avoid installing multiple providers or initializing Rustls without one.
+- The workspace uses `aws-lc-rs` for Rustls, Quinn, and rcgen, including builds with `--no-default-features`.
 - Propagate errors through `Result` with useful context. The workspace Clippy policy denies `unwrap`, `expect`, `panic!`, `todo!`, and `unimplemented!`. Tests should follow the same style where practical, except where assertion failures are the intended test mechanism.
 - Keep public APIs and configuration backward-compatible. Do not refactor adjacent modules, upgrade dependencies, or run a broad `cargo update` unless the task requires it.
 - Do not edit generated files directly. Preserve the Quinn Git branch and the `datagram-socket` and `tokio-quiche` patches in the root `Cargo.toml` unless the task explicitly replaces them and validates the alternative.

@@ -72,7 +72,6 @@ async fn check_preference(backend: Backend, server_group: NamedGroup) -> Result<
 	Ok(())
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn quinn_prefers_post_quantum_with_classical_fallback() -> Result<()> {
 	check_preference(Backend::Quinn, NamedGroup::X25519MLKEM768).await?;
@@ -82,12 +81,10 @@ async fn quinn_prefers_post_quantum_with_classical_fallback() -> Result<()> {
 #[cfg(not(target_arch = "loongarch64"))]
 #[tokio::test]
 async fn quiche_prefers_post_quantum_with_classical_fallback() -> Result<()> {
-	#[cfg(feature = "aws-lc-rs")]
 	check_preference(Backend::Quiche, NamedGroup::X25519MLKEM768).await?;
 	check_preference(Backend::Quiche, NamedGroup::X25519).await
 }
 
-#[cfg(feature = "aws-lc-rs")]
 async fn check_server_groups(backend: Backend, preferred_by_server: NamedGroup) -> Result<()> {
 	use rustls::{
 		client::{ClientSessionMemoryCache, ClientSessionStore, Resumption},
@@ -139,13 +136,12 @@ async fn check_server_groups(backend: Backend, preferred_by_server: NamedGroup) 
 	Ok(())
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[tokio::test]
 async fn quinn_server_accepts_hybrid_and_classical_in_client_order() -> Result<()> {
 	check_server_groups(Backend::Quinn, NamedGroup::X25519).await
 }
 
-#[cfg(all(feature = "aws-lc-rs", not(target_arch = "loongarch64")))]
+#[cfg(not(target_arch = "loongarch64"))]
 #[tokio::test]
 async fn quiche_server_prefers_hybrid_and_accepts_classical() -> Result<()> {
 	check_server_groups(Backend::Quiche, NamedGroup::X25519MLKEM768).await

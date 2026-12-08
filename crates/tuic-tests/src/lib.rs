@@ -12,10 +12,7 @@ use uuid::Uuid;
 
 /// Install the rustls crypto provider (idempotent; safe to call repeatedly).
 pub fn install_crypto_provider() {
-	#[cfg(feature = "aws-lc-rs")]
 	let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-	#[cfg(feature = "ring")]
-	let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 /// Build a `tuic-server` config that uses the tokio-quiche backend with a

@@ -4,10 +4,7 @@ use tokio_util::sync::CancellationToken;
 use tuic_server::Config;
 
 fn config(server: SocketAddr, restful: SocketAddr) -> Config {
-	#[cfg(feature = "aws-lc-rs")]
 	let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-	#[cfg(feature = "ring")]
-	let _ = rustls::crypto::ring::default_provider().install_default();
 	let mut cfg = Config {
 		server,
 		..Default::default()

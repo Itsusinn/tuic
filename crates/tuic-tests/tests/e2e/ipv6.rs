@@ -25,10 +25,7 @@ use deadlines::UDP_RELAY_TIMEOUT;
 #[tracing_test::traced_test]
 async fn ipv6_server_client_relay() -> eyre::Result<()> {
 	use std::{collections::HashMap, net::SocketAddr, path::PathBuf};
-	#[cfg(feature = "aws-lc-rs")]
 	let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-	#[cfg(feature = "ring")]
-	let _ = rustls::crypto::ring::default_provider().install_default();
 
 	info!("\n[IPv6 Test] ========================================");
 	info!("[IPv6 Test] Starting IPv6 E2E Test");

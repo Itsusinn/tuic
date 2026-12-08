@@ -1,6 +1,6 @@
 # ECH 配置
 
-Quiche 服务端支持 Quinn 和 Quiche 客户端通过 ECH 连接。Quinn 客户端需要默认启用的 `aws-lc-rs` feature 提供 HPKE；仅 `ring` 构建配置 ECH 会明确报错。Quinn 服务端依赖的 Rustls 尚无服务端 ECH 实现，设置服务端 `tls.ech` 会报错。
+Quiche 服务端支持 Quinn 和 Quiche 客户端通过 ECH 连接。Quinn 客户端使用 `aws-lc-rs` 提供的 HPKE。Quinn 服务端依赖的 Rustls 尚无服务端 ECH 实现，设置服务端 `tls.ech` 会报错。
 
 ECH 默认关闭。服务端需要独立的二进制 `ECHConfig` 和原始 32 字节 X25519 私钥，客户端需要对应的二进制 `ECHConfigList`。这些文件不是 PEM，也不是 Base64 文本；ECH 私钥与证书私钥不同。可使用 BoringSSL 的工具生成：
 

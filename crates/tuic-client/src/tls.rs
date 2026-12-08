@@ -56,9 +56,6 @@ pub enum TlsConfigError {
 	#[error("invalid TLS configuration: {0}")]
 	Rustls(#[from] rustls::Error),
 
-	#[error("Quinn ECH requires the aws-lc-rs feature (ring does not provide HPKE)")]
-	EchUnavailable,
-
 	#[error("tls.ech_config_list cannot be combined with tls.disable_sni")]
 	EchWithoutSni,
 }
@@ -73,21 +70,13 @@ fn client_builder(relay: &Relay) -> Result<rustls::ConfigBuilder<rustls::ClientC
 	let provider = wind_tuic::quinn::provider_with_pq_preference(provider, relay.prefer_post_quantum)?;
 	let builder = rustls::ClientConfig::builder_with_provider(provider);
 	if let Some(path) = &relay.ech_config_list {
-		#[cfg(feature = "aws-lc-rs")]
-		{
-			let bytes = std::fs::read(path).map_err(TlsConfigError::EchIo)?;
-			let ech = rustls::client::EchConfig::new(
-				rustls::pki_types::EchConfigListBytes::from(bytes),
-				rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES,
-			)?;
-			// Real ECH (never GREASE). Rustls aborts if the peer rejects it.
-			return Ok(builder.with_ech(ech.into())?);
-		}
-		#[cfg(not(feature = "aws-lc-rs"))]
-		{
-			let _ = path;
-			return Err(TlsConfigError::EchUnavailable);
-		}
+		let bytes = std::fs::read(path).map_err(TlsConfigError::EchIo)?;
+		let ech = rustls::client::EchConfig::new(
+			rustls::pki_types::EchConfigListBytes::from(bytes),
+			rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES,
+		)?;
+		// Real ECH (never GREASE). Rustls aborts if the peer rejects it.
+		return Ok(builder.with_ech(ech.into())?);
 	}
 	Ok(builder.with_safe_default_protocol_versions()?)
 }
@@ -333,10 +322,7 @@ mod tests {
 
 	fn install_provider() {
 		// Idempotent: `install_default` returns Err once the global is set.
-		#[cfg(feature = "aws-lc-rs")]
 		let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-		#[cfg(feature = "ring")]
-		let _ = rustls::crypto::ring::default_provider().install_default();
 	}
 
 	fn relay_with(alpn: Vec<Vec<u8>>, certificates: Vec<PathBuf>) -> Relay {
@@ -361,17 +347,11 @@ mod tests {
 		assert!(Arc::ptr_eq(build_client_config(&relay)?.crypto_provider(), original));
 
 		relay.prefer_post_quantum = true;
-		let preferred = build_client_config(&relay);
-		let hybrid = rustls::NamedGroup::X25519MLKEM768;
-		if original.kx_groups.iter().any(|group| group.name() == hybrid) {
-			assert_eq!(
-				preferred?.crypto_provider().kx_groups.first().map(|group| group.name()),
-				Some(hybrid)
-			);
-		} else {
-			// A ring-only provider must not silently ignore an explicit request.
-			assert!(matches!(preferred, Err(TlsConfigError::Rustls(_))));
-		}
+		let preferred = build_client_config(&relay)?;
+		assert_eq!(
+			preferred.crypto_provider().kx_groups.first().map(|group| group.name()),
+			Some(rustls::NamedGroup::X25519MLKEM768)
+		);
 		Ok(())
 	}
 
@@ -384,7 +364,6 @@ mod tests {
 		assert!(matches!(build_client_config(&relay), Err(TlsConfigError::EchWithoutSni)));
 	}
 
-	#[cfg(feature = "aws-lc-rs")]
 	#[test]
 	fn ech_rejects_missing_malformed_and_unsupported_configs() -> eyre::Result<()> {
 		install_provider();
@@ -398,15 +377,6 @@ mod tests {
 			assert!(matches!(build_client_config(&relay), Err(TlsConfigError::Rustls(_))));
 		}
 		Ok(())
-	}
-
-	#[cfg(not(feature = "aws-lc-rs"))]
-	#[test]
-	fn ech_without_hpke_is_an_explicit_error() {
-		install_provider();
-		let mut relay = relay_with(Vec::new(), Vec::new());
-		relay.ech_config_list = Some("unused.list".into());
-		assert!(matches!(build_client_config(&relay), Err(TlsConfigError::EchUnavailable)));
 	}
 
 	/// Write a self-signed certificate for `name` into `dir` and return its PEM
