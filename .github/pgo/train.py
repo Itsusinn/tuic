@@ -6,8 +6,10 @@ import json
 import os
 import secrets
 import socket
+import struct
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from pathlib import Path
@@ -42,6 +44,56 @@ def reserve_address(stack, kind):
 
 def address(endpoint):
     return f"{endpoint[0]}:{endpoint[1]}"
+
+
+def train_udp_burst(forward, sink):
+    # One second of one-way, 1200-byte payloads at 700 Mbit/s. Keep several
+    # datagrams in flight so QUIC sees queueing and batch processing.
+    size = 1200
+    pps = 700_000_000 // (size * 8)
+    body = bytes([0xA5]) * (size - 4)
+    seen = bytearray(pps)
+    received = 0
+
+    def collect():
+        nonlocal received
+        packet = sink.recv(size + 1)
+        if len(packet) != size or packet[4:] != body:
+            raise RuntimeError("High-rate UDP payload mismatch")
+        seq, = struct.unpack_from("!I", packet)
+        if seq >= pps or seen[seq]:
+            raise RuntimeError(f"Unexpected high-rate UDP sequence {seq}")
+        seen[seq] = 1
+        received += 1
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        sender.connect(forward)
+        sink.setblocking(False)
+        start = time.monotonic()
+        for first in range(0, pps, 32):
+            delay = start + first / pps - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            for seq in range(first, min(first + 32, pps)):
+                sender.send(struct.pack("!I", seq) + body)
+            try:
+                while True:
+                    collect()
+            except BlockingIOError:
+                pass
+        sent_in = time.monotonic() - start
+        sink.settimeout(0.5)
+        try:
+            while received < pps:
+                collect()
+        except TimeoutError:
+            pass
+
+    print(f"High-rate UDP: sent {pps} at {pps / sent_in:.0f} packets/s "
+          f"({pps * size * 8 / sent_in / 1e6:.1f} Mbit/s), received {received}", flush=True)
+    # Loss is expected under instrumentation. Reject an absent or nearly idle relay.
+    if received < pps // 10:
+        raise RuntimeError("Too few high-rate UDP datagrams reached the sink")
 
 
 @asynccontextmanager
@@ -80,10 +132,14 @@ async def train(bin_dir, directory):
         tcp = await stack.enter_async_context(await asyncio.start_server(tcp_echo, HOST, 0))
         udp, _ = await loop.create_datagram_endpoint(UdpEcho, local_addr=(HOST, 0))
         stack.callback(udp.close)
+        sink = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        sink.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        sink.bind((HOST, 0))
         with ExitStack() as ports:
             relay = reserve_address(ports, socket.SOCK_DGRAM)
             tcp_forward = reserve_address(ports, socket.SOCK_STREAM)
             udp_forward = reserve_address(ports, socket.SOCK_DGRAM)
+            burst_forward = reserve_address(ports, socket.SOCK_DGRAM)
 
         user, password = str(uuid.uuid4()), secrets.token_hex(24)
         server = await stack.enter_async_context(launch(bin_dir / "tuic-server", {
@@ -97,7 +153,8 @@ async def train(bin_dir, directory):
                       "alpn": ["h3"], "sni": "localhost", "skip_cert_verify": True, "udp_relay_mode": "native"},
             "local": {"server": f"{HOST}:0", "max_packet_size": 65535,
                       "tcp_forward": [{"listen": address(tcp_forward), "remote": address(tcp.sockets[0].getsockname())}],
-                      "udp_forward": [{"listen": address(udp_forward), "remote": address(udp.get_extra_info("sockname"))}]},
+                      "udp_forward": [{"listen": address(udp_forward), "remote": address(udp.get_extra_info("sockname"))},
+                                      {"listen": address(burst_forward), "remote": address(sink.getsockname())}]},
             "log_level": "warn",
         }, directory))
 
@@ -137,6 +194,7 @@ async def train(bin_dir, directory):
                 if echoed != packet:
                     raise RuntimeError(f"UDP echo mismatch at datagram {seq}")
         print("UDP verified: 120 datagrams of 64, 1000 and 1200 bytes", flush=True)
+        await asyncio.to_thread(train_udp_burst, burst_forward, sink)
 
 
 if __name__ == "__main__":
