@@ -5957,7 +5957,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 [[package]]
 name = "wind-acl"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "eyre",
  "ipnet",
@@ -5974,7 +5974,7 @@ dependencies = [
 [[package]]
 name = "wind-acme"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "async-trait",
  "axum",
@@ -5997,7 +5997,7 @@ dependencies = [
 [[package]]
 name = "wind-base"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6014,7 +6014,7 @@ dependencies = [
 [[package]]
 name = "wind-core"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6036,7 +6036,7 @@ dependencies = [
 [[package]]
 name = "wind-dns"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "educe",
  "eyre",
@@ -6049,7 +6049,7 @@ dependencies = [
 [[package]]
 name = "wind-geodata"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "geosite-rs",
  "memmap2",
@@ -6061,7 +6061,7 @@ dependencies = [
 [[package]]
 name = "wind-quic"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "arc-swap",
  "aws-lc-rs",
@@ -6090,7 +6090,7 @@ dependencies = [
 [[package]]
 name = "wind-rule"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "ipnet",
  "regex",
@@ -6099,7 +6099,7 @@ dependencies = [
 [[package]]
 name = "wind-socks"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6123,7 +6123,7 @@ dependencies = [
 [[package]]
 name = "wind-tuic"
 version = "0.2.0"
-source = "git+https://github.com/rust-proxy/wind?rev=733f978bac63d7a2097efaa6723caba49644ed5d#733f978bac63d7a2097efaa6723caba49644ed5d"
+source = "git+https://github.com/rust-proxy/wind?rev=bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7#bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7"
 dependencies = [
  "arc-swap",
  "async-trait",
