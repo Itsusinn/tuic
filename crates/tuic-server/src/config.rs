@@ -307,6 +307,17 @@ pub enum BackendMode {
 	Quiche,
 }
 
+/// `aws-lc-rs` provides X25519MLKEM768; `ring` does not, so a build without it
+/// cannot honour an enabled preference and keeps the classical order.
+#[cfg(feature = "aws-lc-rs")]
+const PREFER_POST_QUANTUM_DEFAULT: bool = true;
+#[cfg(not(feature = "aws-lc-rs"))]
+const PREFER_POST_QUANTUM_DEFAULT: bool = false;
+
+fn prefer_post_quantum_is_default(value: &bool) -> bool {
+	*value == PREFER_POST_QUANTUM_DEFAULT
+}
+
 #[derive(Deserialize, Serialize, Educe)]
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
@@ -315,10 +326,11 @@ pub struct TlsConfig {
 	/// server's preference. Quinn/rustls negotiates in the client's group order.
 	// Omit the default from Figment's serialized defaults so a file using the alias
 	// does not deserialize as a duplicate field.
+	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
 	#[serde(
 		rename = "prefer-post-quantum",
 		alias = "prefer_post_quantum",
-		skip_serializing_if = "std::ops::Not::not"
+		skip_serializing_if = "prefer_post_quantum_is_default"
 	)]
 	pub prefer_post_quantum: bool,
 	/// Optional ECH key pair for the quiche backend.
@@ -1093,14 +1105,28 @@ mod tests {
 
 	#[tokio::test]
 	async fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {
-		assert!(!test_parse_config("", ".toml").await?.tls.prefer_post_quantum);
+		let default = test_parse_config("", ".toml").await?;
+		assert_eq!(default.tls.prefer_post_quantum, PREFER_POST_QUANTUM_DEFAULT);
 		for key in ["prefer-post-quantum", "prefer_post_quantum"] {
 			let cfg = test_parse_config(&format!("[tls]\n{key} = true"), ".toml").await?;
 			assert!(cfg.tls.prefer_post_quantum);
-			let serialized = toml::to_string(&cfg.tls)?;
-			assert!(serialized.contains("prefer-post-quantum = true"));
-			assert!(toml::from_str::<TlsConfig>(&serialized)?.prefer_post_quantum);
+			let disabled = test_parse_config(&format!("[tls]\n{key} = false"), ".toml").await?;
+			assert!(!disabled.tls.prefer_post_quantum);
 		}
+		// Omitted while it matches the build default, so a file spelling the alias
+		// cannot collide with Figment's serialized defaults.
+		let serialized = toml::to_string(&default.tls)?;
+		assert!(!serialized.contains("prefer-post-quantum"));
+		assert_eq!(
+			toml::from_str::<TlsConfig>(&serialized)?.prefer_post_quantum,
+			PREFER_POST_QUANTUM_DEFAULT
+		);
+		let toggled = test_parse_config(
+			&format!("[tls]\nprefer-post-quantum = {}", !PREFER_POST_QUANTUM_DEFAULT),
+			".toml",
+		)
+		.await?;
+		assert!(toml::to_string(&toggled.tls)?.contains("prefer-post-quantum"));
 		Ok(())
 	}
 

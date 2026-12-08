@@ -355,10 +355,10 @@ mod tests {
 	#[test]
 	fn prefer_post_quantum_applies_to_custom_client_config() -> eyre::Result<()> {
 		install_provider();
-		let mut relay = relay_with(Vec::new(), Vec::new());
-		let default = build_client_config(&relay)?;
 		let original = CryptoProvider::get_default().ok_or(TlsConfigError::NoCryptoProvider)?;
-		assert!(Arc::ptr_eq(default.crypto_provider(), original));
+		let mut relay = relay_with(Vec::new(), Vec::new());
+		relay.prefer_post_quantum = false;
+		assert!(Arc::ptr_eq(build_client_config(&relay)?.crypto_provider(), original));
 
 		relay.prefer_post_quantum = true;
 		let preferred = build_client_config(&relay);

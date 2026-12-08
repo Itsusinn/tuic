@@ -21,6 +21,13 @@ use uuid::Uuid;
 
 use crate::utils::{CongestionControl, StackPrefer, UdpRelayMode};
 
+/// `aws-lc-rs` provides X25519MLKEM768; `ring` does not, so a build without it
+/// cannot honour an enabled preference and keeps the classical order.
+#[cfg(feature = "aws-lc-rs")]
+const PREFER_POST_QUANTUM_DEFAULT: bool = true;
+#[cfg(not(feature = "aws-lc-rs"))]
+const PREFER_POST_QUANTUM_DEFAULT: bool = false;
+
 /// Environment state for configuration parsing
 #[derive(Debug, Clone, Default)]
 pub struct EnvState {
@@ -128,6 +135,7 @@ struct ConfigFile {
 #[serde(default, deny_unknown_fields)]
 pub struct TlsConfig {
 	/// Prefer hybrid post-quantum key exchange without requiring it from the server.
+	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
 	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
 	pub prefer_post_quantum: bool,
 	/// Path to a binary ECHConfigList. Quinn requires the aws-lc-rs feature.
@@ -362,6 +370,7 @@ impl<'de> Deserialize<'de> for Config {
 #[derive(Clone)]
 pub struct Relay {
 	/// Prefer hybrid post-quantum key exchange for this relay only.
+	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
 	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
 	pub prefer_post_quantum: bool,
 	/// Path to a binary ECHConfigList.
@@ -867,13 +876,18 @@ mod tests {
 
 	#[test]
 	fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {
-		assert!(!toml::from_str::<Config>("")?.relay.prefer_post_quantum);
+		assert_eq!(
+			toml::from_str::<Config>("")?.relay.prefer_post_quantum,
+			PREFER_POST_QUANTUM_DEFAULT
+		);
 		for key in ["prefer-post-quantum", "prefer_post_quantum"] {
 			let cfg: Config = toml::from_str(&format!("[tls]\n{key} = true"))?;
 			assert!(cfg.relay.prefer_post_quantum);
 			let serialized = toml::to_string(&cfg)?;
 			assert!(serialized.contains("prefer-post-quantum = true"));
 			assert!(toml::from_str::<Config>(&serialized)?.relay.prefer_post_quantum);
+			let disabled: Config = toml::from_str(&format!("[tls]\n{key} = false"))?;
+			assert!(!disabled.relay.prefer_post_quantum);
 			let legacy: Config = toml::from_str(&format!("[relay]\n{key} = true"))?;
 			assert!(legacy.relay.prefer_post_quantum);
 		}
