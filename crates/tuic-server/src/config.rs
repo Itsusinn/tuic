@@ -130,6 +130,7 @@ fn default_restful_addr() -> SocketAddr {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+	pub sniffer: wind_core::sniff::TlsSnifferConfig,
 	pub log_level: LogLevel,
 	#[serde(default)]
 	pub log: LogConfig,

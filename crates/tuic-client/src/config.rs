@@ -59,6 +59,7 @@ pub struct Cli {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
+	pub sniffer: wind_core::sniff::TlsSnifferConfig,
 	#[serde(deserialize_with = "deserialize_server", serialize_with = "serialize_server")]
 	pub server: (String, u16),
 
@@ -247,6 +248,7 @@ pub enum BackendMode {
 impl From<ConfigFile> for Config {
 	fn from(file: ConfigFile) -> Self {
 		Self {
+			sniffer: file.sniffer,
 			local: file.local,
 			log_level: file.log_level,
 			relay: Relay {
@@ -292,6 +294,7 @@ impl From<Config> for ConfigFile {
 	fn from(config: Config) -> Self {
 		let relay = config.relay;
 		Self {
+			sniffer: config.sniffer,
 			local: config.local,
 			log_level: config.log_level,
 			server: relay.server,
@@ -343,6 +346,7 @@ impl From<Config> for ConfigFile {
 #[educe(Default)]
 #[serde(into = "ConfigFile")]
 pub struct Config {
+	pub sniffer: wind_core::sniff::TlsSnifferConfig,
 	pub relay: Relay,
 
 	pub local: Local,
@@ -1163,6 +1167,8 @@ receive_window = 222
 	#[test]
 	fn serialization_emits_modern_layout_and_roundtrips_values() {
 		let mut config = test_parse_config(include_str!("../tests/config/all_relay_options_toml.toml"), ".toml").unwrap();
+		config.sniffer.enabled = true;
+		config.sniffer.override_destination = true;
 		config.relay.server = ("::1".into(), 8443);
 		config.relay.proxy = Some(ProxyConfig {
 			server: ("::1".into(), 1080),
@@ -1186,6 +1192,7 @@ receive_window = 222
 		assert!(output.contains("[backend.quiche]"));
 		assert!(output.contains("[::1]:8443"));
 		let reparsed: Config = toml::from_str(&output).unwrap();
+		assert!(reparsed.sniffer.enabled && reparsed.sniffer.override_destination);
 		assert_eq!(output, toml::to_string_pretty(&reparsed).unwrap());
 	}
 

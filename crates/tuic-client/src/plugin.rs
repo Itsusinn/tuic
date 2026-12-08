@@ -415,6 +415,7 @@ impl Plugin<ClientRouter> for TuicClientPlugin {
 			None => AuthMode::NoAuth,
 		};
 		let ctx = app.context().clone();
+		let sniffer = self.cfg.sniffer.build()?;
 		let local = self.cfg.local;
 		let forwarders = BoundForwarders::bind(local.tcp_forward, local.udp_forward, &ctx)?;
 		let relay = self.cfg.relay;
@@ -442,7 +443,7 @@ impl Plugin<ClientRouter> for TuicClientPlugin {
 		};
 
 		let app = app.add_outbound("default", handler);
-		let app = app.set_router(ClientRouter);
+		let app = app.set_router(ClientRouter).set_tls_sniffer(sniffer);
 
 		// SOCKS5 inbound
 

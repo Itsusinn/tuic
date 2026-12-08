@@ -15,7 +15,6 @@ use std::{
 
 use async_trait::async_trait;
 use eyre::WrapErr;
-use tracing::Instrument;
 use wind_acl::AclEngine;
 use wind_base::{
 	direct::{DirectOutbound, DirectOutboundOpts},
@@ -265,29 +264,48 @@ impl TuicRouter {
 }
 
 impl Router for TuicRouter {
-	fn route(&self, ctx: &FlowContext) -> impl std::future::Future<Output = eyre::Result<RouteAction>> + Send {
-		let span = tracing::debug_span!("route", target = %ctx.target, proto = if ctx.is_tcp() { "tcp" } else { "udp" });
-		async move { self.do_route(ctx).instrument(span).await }
+	async fn route(&self, ctx: &FlowContext) -> eyre::Result<RouteAction> {
+		Ok(self.route_with_target(ctx).await?.0)
+	}
+
+	async fn route_with_target(&self, ctx: &FlowContext) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
+		self.do_route(ctx, None).await
+	}
+
+	async fn route_with_sniffed_domain(
+		&self,
+		ctx: &FlowContext,
+		domain: &str,
+	) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
+		self.do_route(ctx, Some(domain)).await
 	}
 }
 
 impl TuicRouter {
-	async fn do_route(&self, ctx: &FlowContext) -> eyre::Result<RouteAction> {
+	#[tracing::instrument(name = "route", skip_all, fields(target = %ctx.target, proto = if ctx.is_tcp() { "tcp" } else { "udp" }))]
+	async fn do_route(
+		&self,
+		ctx: &FlowContext,
+		domain: Option<&str>,
+	) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
 		let need_resolve = self.experimental.drop_loopback || self.experimental.drop_private;
 
 		if need_resolve {
 			let resolved = resolve_target(&ctx.target, self.resolver.as_ref()).await?;
 			if let Err(error) = check_destination(resolved, &self.experimental) {
 				tracing::debug!(resolved = %resolved, %error, "dropping connection");
-				return Ok(RouteAction::Reject(error.to_string()));
+				return Ok((RouteAction::Reject(error.to_string()), ctx.target.clone()));
 			}
 		}
 
 		if let Some(acl_engine) = &self.acl_engine {
-			return acl_engine.route(ctx).await;
+			return match domain {
+				Some(domain) => acl_engine.route_with_sniffed_domain(ctx, domain).await,
+				None => acl_engine.route_with_target(ctx).await,
+			};
 		}
 
-		Ok(RouteAction::Forward("default".to_string()))
+		Ok((RouteAction::Forward("default".to_string()), ctx.target.clone()))
 	}
 }
 

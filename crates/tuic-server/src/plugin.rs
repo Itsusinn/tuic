@@ -104,7 +104,8 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 
 		// Router
 		let router = wind_adapter::TuicRouter::new(&cfg, resolver.clone(), geodata.clone())?;
-		let app = app.set_router(router);
+		let sniffer = std::mem::take(&mut cfg.sniffer).build_with_geodata(geodata.clone())?;
+		let app = app.set_router(router).set_tls_sniffer(sniffer);
 
 		// Outbound handlers
 		let stream_timeout = cfg.stream_timeout;

@@ -21,14 +21,14 @@ quinn = ["wind-tuic/quinn"]
 [dependencies]
 
 # Wind framework
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
-wind-base = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
-wind-dns = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
-wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9" }
+wind-base = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9" }
+wind-dns = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9" }
+wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9" }
 wind-tuic = { workspace = true, features = ["server", "quinn", "masquerade"] }
-wind-acme = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7", features = ["http01"] }
-wind-acl = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
-wind-geodata = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7" }
+wind-acme = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9", features = ["http01"] }
+wind-acl = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9" }
+wind-geodata = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9" }
 
 toml = "1.0"
 clap = { version = "4", features = ["derive"] }
@@ -91,7 +91,7 @@ rand = "0.10"
 wind-tuic = { workspace = true, features = ["quiche"] }
 
 [dev-dependencies]
-wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "bdde7bdb2e4f8e9e3d988ea84c10c432cd0072c7", default-features = false, features = ["quinn"] }
+wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "e46298b879096b9b9d4128c53f541e24371cf6d9", default-features = false, features = ["quinn"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"]}
 ip_network = "0.4"
 tempfile = "3"

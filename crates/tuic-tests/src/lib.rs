@@ -110,6 +110,7 @@ pub fn tuic_client_config(
 	client_backend: Backend,
 ) -> tuic_client::Config {
 	let mut cfg = tuic_client::Config {
+		sniffer: Default::default(),
 		relay: tuic_client::config::Relay {
 			server: ("127.0.0.1".to_string(), server_port),
 			uuid,

@@ -102,6 +102,7 @@ async fn ipv6_server_client_relay() -> eyre::Result<()> {
 	info!("[IPv6 Test] TUIC server listening on {}", server.local_addr);
 
 	let client_config = tuic_client::Config {
+		sniffer: Default::default(),
 		relay: tuic_client::config::Relay {
 			server: ("[::1]".to_string(), server.local_addr.port()),
 			uuid: Uuid::parse_str("00000000-0000-0000-0000-000000000000")?,

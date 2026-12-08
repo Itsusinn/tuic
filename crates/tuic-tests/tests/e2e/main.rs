@@ -17,6 +17,7 @@ mod reconnect_quiche;
 mod reconnect_quinn;
 mod relay_semantics;
 mod restful_traffic_stats;
+mod tls_sniffer;
 #[cfg(not(target_arch = "loongarch64"))]
 mod udp_fragmentation_quiche;
 mod udp_fragmentation_quinn;
