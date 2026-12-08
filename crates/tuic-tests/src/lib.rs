@@ -831,6 +831,8 @@ pub fn low_level_outbound_opts(
 		max_idle_time: None,
 		udp_relay_mode: wind_tuic::quinn::UdpRelayMode::Native,
 		socket_factory: None,
+		socket_wrapper: None,
+		crypto_wrapper: None,
 	}
 }
 

@@ -160,6 +160,8 @@ async fn active_connection_drains_on_cancel() {
 		max_idle_time: None,
 		udp_relay_mode: wind_tuic::quinn::UdpRelayMode::Native,
 		socket_factory: None,
+		socket_wrapper: None,
+		crypto_wrapper: None,
 	};
 	// `new` performs the QUIC/TLS handshake: success means the server accepted
 	// the connection, so a failed handshake must fail this test rather than
@@ -218,6 +220,8 @@ async fn connect_tuic_client(
 		max_idle_time: None,
 		udp_relay_mode: wind_tuic::quinn::UdpRelayMode::Native,
 		socket_factory: None,
+		socket_wrapper: None,
+		crypto_wrapper: None,
 	};
 	let client = wind_tuic::quinn::outbound::TuicOutbound::new(ctx, opts)
 		.await

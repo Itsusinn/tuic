@@ -259,6 +259,8 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 			max_idle_time: None,
 			udp_relay_mode: relay.udp_relay_mode,
 			socket_factory,
+			socket_wrapper: None,
+			crypto_wrapper: None,
 		};
 		let outbound = TuicOutbound::new_with_transport(ctx, opts, transport).await?;
 		Ok(ConnectedRelay::Quinn(Arc::new(outbound)))
