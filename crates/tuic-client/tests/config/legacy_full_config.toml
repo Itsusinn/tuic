@@ -1,6 +1,7 @@
 log_level = "debug"
 
 [relay]
+prefer_post_quantum = true
 server = "example.com:8443"
 uuid = "12345678-1234-1234-1234-123456789012"
 password = "secure_password"

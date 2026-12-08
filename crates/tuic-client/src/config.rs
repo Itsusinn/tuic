@@ -127,6 +127,9 @@ struct ConfigFile {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct TlsConfig {
+	/// Prefer hybrid post-quantum key exchange without requiring it from the server.
+	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
+	pub prefer_post_quantum: bool,
 	/// Path to a binary ECHConfigList. Quinn requires the aws-lc-rs feature.
 	pub ech_config_list: Option<PathBuf>,
 	#[educe(Default(expression = Vec::new()))]
@@ -244,6 +247,7 @@ impl From<ConfigFile> for Config {
 				password: file.password,
 				ip: file.ip,
 				ipstack_prefer: file.ipstack_prefer,
+				prefer_post_quantum: file.tls.prefer_post_quantum,
 				ech_config_list: file.tls.ech_config_list,
 				certificates: file.tls.certificates,
 				udp_relay_mode: file.udp_relay_mode,
@@ -299,6 +303,7 @@ impl From<Config> for ConfigFile {
 			reconnect_max_backoff: relay.reconnect_max_backoff,
 			lazy: relay.lazy,
 			tls: TlsConfig {
+				prefer_post_quantum: relay.prefer_post_quantum,
 				ech_config_list: relay.ech_config_list,
 				certificates: relay.certificates,
 				alpn: relay.alpn,
@@ -356,6 +361,9 @@ impl<'de> Deserialize<'de> for Config {
 #[serde(deny_unknown_fields, default)]
 #[derive(Clone)]
 pub struct Relay {
+	/// Prefer hybrid post-quantum key exchange for this relay only.
+	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
+	pub prefer_post_quantum: bool,
 	/// Path to a binary ECHConfigList.
 	pub ech_config_list: Option<PathBuf>,
 	#[serde(deserialize_with = "deserialize_server", serialize_with = "serialize_server")]
@@ -672,6 +680,7 @@ fn migrate_relay(values: &mut figment::value::Dict) -> eyre::Result<()> {
 			}
 		} else {
 			match key.as_str() {
+				"prefer-post-quantum" | "prefer_post_quantum" => &["tls"],
 				"certificates" | "alpn" | "disable_sni" | "sni" | "disable_native_certs" | "skip_cert_verify" => &["tls"],
 				"congestion_control" => &["backend", "quinn", "congestion_control"],
 				"send_window" | "receive_window" | "initial_mtu" | "min_mtu" | "gso" | "pmtu" => &["backend", "quinn"],
@@ -690,6 +699,12 @@ fn migrate_relay(values: &mut figment::value::Dict) -> eyre::Result<()> {
 				bail!("{section} must be a table");
 			};
 			target = dict;
+		}
+		// A modern spelling wins over either alias in the legacy section.
+		if matches!(key.as_str(), "prefer-post-quantum" | "prefer_post_quantum")
+			&& (target.contains_key("prefer-post-quantum") || target.contains_key("prefer_post_quantum"))
+		{
+			continue;
 		}
 		// Only the quinn table nests the controller under a
 		// `congestion_control` sub-table; the quiche table does the same
@@ -849,6 +864,23 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {
+		assert!(!toml::from_str::<Config>("")?.relay.prefer_post_quantum);
+		for key in ["prefer-post-quantum", "prefer_post_quantum"] {
+			let cfg: Config = toml::from_str(&format!("[tls]\n{key} = true"))?;
+			assert!(cfg.relay.prefer_post_quantum);
+			let serialized = toml::to_string(&cfg)?;
+			assert!(serialized.contains("prefer-post-quantum = true"));
+			assert!(toml::from_str::<Config>(&serialized)?.relay.prefer_post_quantum);
+			let legacy: Config = toml::from_str(&format!("[relay]\n{key} = true"))?;
+			assert!(legacy.relay.prefer_post_quantum);
+		}
+		let mixed: Config = toml::from_str("[relay]\nprefer-post-quantum = true\n[tls]\nprefer_post_quantum = false")?;
+		assert!(!mixed.relay.prefer_post_quantum);
+		Ok(())
+	}
 
 	#[test]
 	fn ech_config_roundtrip_and_backend_validation() -> eyre::Result<()> {
@@ -1522,6 +1554,7 @@ server = "127.0.0.1:1081"
 		assert_eq!(config.relay.alpn.len(), 2);
 		assert_eq!(config.relay.alpn[0], b"h3".to_vec());
 		assert_eq!(config.relay.alpn[1], b"h2".to_vec());
+		assert!(config.relay.prefer_post_quantum);
 		assert!(config.relay.zero_rtt_handshake);
 		assert!(config.relay.disable_sni);
 		assert_eq!(config.relay.timeout, Duration::from_secs(10));

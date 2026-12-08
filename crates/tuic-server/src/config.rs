@@ -311,6 +311,16 @@ pub enum BackendMode {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct TlsConfig {
+	/// Prefer X25519MLKEM768 and allow classical clients. Quiche applies the
+	/// server's preference. Quinn/rustls negotiates in the client's group order.
+	// Omit the default from Figment's serialized defaults so a file using the alias
+	// does not deserialize as a duplicate field.
+	#[serde(
+		rename = "prefer-post-quantum",
+		alias = "prefer_post_quantum",
+		skip_serializing_if = "std::ops::Not::not"
+	)]
+	pub prefer_post_quantum: bool,
 	/// Optional ECH key pair for the quiche backend.
 	pub ech: Option<EchConfig>,
 	pub self_sign: bool,
@@ -1080,6 +1090,19 @@ mod tests {
 
 	use super::*;
 	use crate::legacy::{AclPortSpec, AclProtocol};
+
+	#[tokio::test]
+	async fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {
+		assert!(!test_parse_config("", ".toml").await?.tls.prefer_post_quantum);
+		for key in ["prefer-post-quantum", "prefer_post_quantum"] {
+			let cfg = test_parse_config(&format!("[tls]\n{key} = true"), ".toml").await?;
+			assert!(cfg.tls.prefer_post_quantum);
+			let serialized = toml::to_string(&cfg.tls)?;
+			assert!(serialized.contains("prefer-post-quantum = true"));
+			assert!(toml::from_str::<TlsConfig>(&serialized)?.prefer_post_quantum);
+		}
+		Ok(())
+	}
 
 	#[test]
 	fn certificate_source_preserves_self_signed_precedence() {
