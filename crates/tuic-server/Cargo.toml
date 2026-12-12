@@ -13,8 +13,6 @@ repository.workspace = true
 
 [features]
 default = ["quinn"]
-# Kept for callers that explicitly select the built-in provider.
-aws-lc-rs = []
 jemallocator = ["tikv-jemallocator"]
 quinn = ["wind-tuic/quinn"]
 

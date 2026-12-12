@@ -6068,7 +6068,6 @@ version = "0.2.0"
 source = "git+https://github.com/rust-proxy/wind?rev=7f0d07461f42133aed5d6522eeb4d3cae271f532#7f0d07461f42133aed5d6522eeb4d3cae271f532"
 dependencies = [
  "arc-swap",
- "aws-lc-rs",
  "boring",
  "boring-sys",
  "bytes",
@@ -6148,7 +6147,6 @@ source = "git+https://github.com/rust-proxy/wind?rev=7f0d07461f42133aed5d6522eeb
 dependencies = [
  "arc-swap",
  "async-trait",
- "aws-lc-rs",
  "bytes",
  "const-hex",
  "eyre",

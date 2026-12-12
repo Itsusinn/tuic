@@ -10,8 +10,6 @@ publish = false
 autotests = false
 
 [features]
-# Kept for callers that explicitly select the built-in provider.
-aws-lc-rs = []
 # The HTTP/3 masquerade e2e test (`tests/e2e/masquerade.rs`) and the reqwest HTTP/3
 # client it probes with, off by default.
 #
