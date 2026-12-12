@@ -26,8 +26,8 @@ autotests = false
 masquerade-test = ["dep:reqwest", "dep:http"]
 
 [dependencies]
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532" }
-wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "7f0d07461f42133aed5d6522eeb4d3cae271f532", default-features = false, features = ["quinn"] }
+wind-core = { git = "https://github.com/rust-proxy/wind", rev = "9a392a8821ef0ce827a5b2e7596adc4a9ebc2ec1" }
+wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "9a392a8821ef0ce827a5b2e7596adc4a9ebc2ec1", default-features = false, features = ["quinn"] }
 tuic-client = { path = "../tuic-client", default-features = false }
 tuic-server = { path = "../tuic-server", default-features = false }
 wind-tuic = { workspace = true, features = ["server", "client", "quinn", "masquerade"] }
