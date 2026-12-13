@@ -970,7 +970,7 @@ pub enum LogRotation {
 
 /// Logging settings.
 #[derive(Debug, Clone, Deserialize, Serialize, Educe)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 #[educe(Default)]
 pub struct LogConfig {
 	/// Log output format for stdout and log_file.
@@ -1360,6 +1360,30 @@ prefer-post-quantum = false
 		// Call parse_config with the CLI and env_state
 		parse_config(cli, env_state).await
 	}
+
+	#[tokio::test]
+	async fn partial_log_settings_keep_defaults() -> eyre::Result<()> {
+		for (text, ext) in [
+			("[log]\nformat = 'json'\ncompact = false", ".toml"),
+			(r#"{"log":{"format":"json","compact":false}}"#, ".json"),
+			("{log: {format: 'json', compact: false,}}", ".json5"),
+			("log:\n  format: json\n  compact: false", ".yaml"),
+		] {
+			let cfg = test_parse_config(text, ext).await?;
+			assert_eq!(cfg.log.format, LogFormat::Json);
+			assert!(!cfg.log.compact);
+			assert_eq!(cfg.log.log_rotation, LogRotation::Never);
+		}
+		let cfg = test_parse_config("[log]\nlog_rotation = 'daily'", ".toml").await?;
+		assert_eq!(cfg.log.format, LogFormat::Text);
+		assert!(cfg.log.compact);
+		let parsed: Config = toml::from_str(&toml::to_string(&cfg)?)?;
+		assert_eq!(parsed.log.log_rotation, LogRotation::Daily);
+		assert!(toml::from_str::<Config>("[log]\nlog_rotation = 'invalid'").is_err());
+		assert!(toml::from_str::<Config>("[log]\nlog_rotaton = 'daily'").is_err());
+		Ok(())
+	}
+
 	#[tokio::test]
 	async fn test_valid_toml_config() -> eyre::Result<()> {
 		let config = include_str!("../tests/config/valid_toml_config.toml");
