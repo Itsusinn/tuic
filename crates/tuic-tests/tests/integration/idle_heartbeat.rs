@@ -338,8 +338,14 @@ async fn padding_after_idle_via_socks() -> eyre::Result<()> {
 		cfg.relay.lazy = false;
 		cfg.relay.max_idle_time = Duration::ZERO;
 		cfg.relay.disable_heartbeat = true;
-		cfg.relay.idle_padding = true;
 		cfg.relay.idle_padding_threshold = Duration::from_millis(300);
+		// Exercise the file default, keeping the explicit zero idle timeout.
+		let mut file = serde_json::to_value(cfg)?;
+		file["experimental"]
+			.as_object_mut()
+			.ok_or_else(|| eyre::eyre!("missing experimental section"))?
+			.remove("idle_padding");
+		let cfg = serde_json::from_value(file)?;
 		let (client, peer) = tokio::try_join!(tuic_client::run(cfg), async {
 			let conn = server.accept().await.ok_or_else(|| eyre::eyre!("listener closed"))?.await?;
 			conn.accept_uni().await?.read_to_end(50).await?;

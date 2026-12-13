@@ -40,8 +40,9 @@ idle_padding_threshold = "30s"
 ```
 
 - `disable_heartbeat` 默认关闭。启用后停发周期性 TUIC 心跳，静默期间不会靠定时 PING 维持连接。连接仍有效时可迁移到新路径。连接空闲超时后，下一笔业务按需尝试重连和会话恢复。设置 `reconnect = false` 则不会自动重连。原有流不会复活。`lazy` 仍决定是否等首次业务到达后才建立连接。
-- `max_idle_time` 是 Quinn 客户端的空闲上限，默认 30 秒。零仅关闭本端上限。服务端仍在 `[backend.quinn]` 设置同名字段，实际生效的是双方非零上限的较小值。两端都设为 `"0s"` 才会取消协商的空闲上限。NAT 映射仍可能过期。Quiche 在各自的 `[backend.quiche]` 中设置。
-- `idle_padding` 默认关闭。超过 `idle_padding_threshold` 后，Quinn 将首个符合条件的小数据报填充到 1,200 字节，无业务时不主动发包。阈值默认 30 秒，启用时必须为正。
+- 从 v2.3.1 起，若 `disable_heartbeat = true`，客户端空闲超时默认变为 5 分钟，Quinn 还会默认启用 `idle_padding`。保留心跳时，默认超时仍为 30 秒，填充默认关闭。显式配置的值始终优先，包括 `"0s"` 和 `false`。使用 v2.3.0 时请按示例显式设置。
+- Quinn 客户端在 `[experimental]` 中设置 `max_idle_time`，服务端在 `[backend.quinn]` 中设置。Quiche 两端均在 `[backend.quiche]` 中设置。实际生效的是双方非零上限的较小值，两端都设为 `"0s"` 才会取消协商的空闲上限。NAT 映射仍可能过期。
+- `idle_padding` 仅适用于 Quinn。超过 `idle_padding_threshold` 后，客户端将首个符合条件的小数据报填充到 1,200 字节，无业务时不主动发包。阈值默认 30 秒，启用时必须为正。
 
 ## 服务端
 

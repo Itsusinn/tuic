@@ -474,10 +474,29 @@ impl<'de> Deserialize<'de> for Config {
 		let mut values = figment::value::Dict::deserialize(deserializer)?;
 		migrate_relay(&mut values).map_err(D::Error::custom)?;
 		migrate_sections(&mut values).map_err(D::Error::custom)?;
-		let config = Figment::from(Serialized::defaults(values))
-			.extract::<ConfigFile>()
-			.map(Config::from)
-			.map_err(D::Error::custom)?;
+		let source = Figment::from(Serialized::defaults(values));
+		let mut file: ConfigFile = source.extract().map_err(D::Error::custom)?;
+		// Check presence after legacy migration: explicit 30s, 0s and false
+		// must take precedence even when they match a normal default.
+		if file.experimental.disable_heartbeat {
+			const IDLE_WITHOUT_HEARTBEAT: Duration = Duration::from_secs(5 * 60);
+			match file.backend.mode {
+				BackendMode::Quinn => {
+					if !source.contains("experimental.max_idle_time") {
+						file.experimental.max_idle_time = IDLE_WITHOUT_HEARTBEAT;
+					}
+					if !source.contains("experimental.idle_padding") {
+						file.experimental.idle_padding = true;
+					}
+				}
+				BackendMode::Quiche => {
+					if !source.contains("backend.quiche.max_idle_time") {
+						file.backend.quiche.max_idle_time = IDLE_WITHOUT_HEARTBEAT;
+					}
+				}
+			}
+		}
+		let config = Config::from(file);
 		config.validate().map_err(D::Error::custom)?;
 		Ok(config)
 	}
@@ -1040,6 +1059,48 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn heartbeat_disabled_idle_defaults() -> eyre::Result<()> {
+		for (text, ext) in [
+			("[experimental]\ndisable_heartbeat = true", ".toml"),
+			(r#"{"disable_heartbeat":true}"#, ".json"),
+			("{experiment: {disable_heartbeat: true}}", ".json5"),
+			("relay:\n  disable_heartbeat: true", ".yaml"),
+		] {
+			let cfg = test_parse_config(text, ext)?;
+			assert_eq!(cfg.relay.max_idle_time, Duration::from_secs(300));
+			assert!(cfg.relay.idle_padding);
+			assert_eq!(cfg.relay.idle_padding_threshold, Duration::from_secs(30));
+			let parsed: Config = toml::from_str(&toml::to_string(&cfg)?)?;
+			assert_eq!(parsed.relay.max_idle_time, cfg.relay.max_idle_time);
+			assert!(parsed.relay.idle_padding);
+		}
+		let explicit: Config =
+			toml::from_str("[experimental]\ndisable_heartbeat = true\nmax_idle_time = '30s'\nidle_padding = false")?;
+		assert_eq!(explicit.relay.max_idle_time, Duration::from_secs(30));
+		assert!(!explicit.relay.idle_padding);
+		let unlimited: Config = toml::from_str("[relay]\ndisable_heartbeat = true\nmax_idle_time = '0s'")?;
+		assert!(unlimited.relay.max_idle_time.is_zero());
+		assert!(unlimited.relay.idle_padding);
+		let unpadded: Config = toml::from_str("disable_heartbeat = true\nidle_padding = false")?;
+		assert_eq!(unpadded.relay.max_idle_time, Duration::from_secs(300));
+		assert!(!unpadded.relay.idle_padding);
+		assert!(toml::from_str::<Config>("disable_heartbeat = true\nidle_padding_threshold = '0s'").is_err());
+		Ok(())
+	}
+
+	#[test]
+	fn heartbeat_disabled_quiche_idle_defaults() -> eyre::Result<()> {
+		let base = "disable_heartbeat = true\n[backend]\nmode = 'quiche'";
+		let cfg: Config = toml::from_str(base)?;
+		assert_eq!(cfg.relay.quiche.max_idle_time, Duration::from_secs(300));
+		assert!(!cfg.relay.idle_padding);
+		let explicit: Config = toml::from_str(&format!("{base}\n[backend.quiche]\nmax_idle_time = '30s'"))?;
+		assert_eq!(explicit.relay.quiche.max_idle_time, Duration::from_secs(30));
+		assert!(toml::from_str::<Config>(&format!("{base}\n[experimental]\nidle_padding = true")).is_err());
+		Ok(())
+	}
 
 	#[test]
 	fn relay_options_roundtrip() -> eyre::Result<()> {
