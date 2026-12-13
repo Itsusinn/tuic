@@ -24,7 +24,10 @@ async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
 	use tuic_tests::{TempDataDir, install_crypto_provider, quinn_server_config, tuic_client_config};
 	use uuid::Uuid;
 	install_crypto_provider();
-	tokio::time::timeout(Duration::from_secs(25), async {
+	// Allow for the QUIC minimum idle period of three PTOs and for
+	// scheduling between the TCP and UDP exchanges under emulation.
+	let idle = Duration::from_secs(2);
+	tokio::time::timeout(Duration::from_secs(60), async {
 		let dir = TempDataDir::new("no-heartbeat");
 		let id = Uuid::new_v4();
 		let mut server_cfg = quinn_server_config("127.0.0.1:0".parse()?, dir.path().to_path_buf(), id, "local", true);
@@ -32,7 +35,7 @@ async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
 		server_cfg.experimental.handshake_copy = Some(true);
 		server_cfg.experimental.fast_handshake_recovery = Some(true);
 		server_cfg.experimental.handshake_buffer = Some(true);
-		server_cfg.backend.quinn.max_idle_time = Duration::from_millis(700);
+		server_cfg.backend.quinn.max_idle_time = idle;
 		let server = tuic_server::run(server_cfg).await?;
 		for backend in [
 			Backend::Quinn,
@@ -52,9 +55,9 @@ async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
 			let result = async {
 				relay::exchange(&socks).await?;
 				// Reopen from TCP and again from a fresh UDP association.
-				tokio::time::sleep(Duration::from_millis(1600)).await;
+				tokio::time::sleep(idle * 2).await;
 				relay::exchange(&socks).await?;
-				tokio::time::sleep(Duration::from_millis(1600)).await;
+				tokio::time::sleep(idle * 2).await;
 				relay::exchange_udp(&socks).await
 			}
 			.await;

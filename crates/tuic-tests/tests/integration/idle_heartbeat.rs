@@ -227,6 +227,10 @@ async fn check_early_connect(early_auth: bool, udp: Option<UdpRelayMode>) -> eyr
 			matches!(first.closed().await, quinn::ConnectionError::TimedOut),
 			"expected idle expiry"
 		);
+		// The final ACK crosses the proxy after the server starts its idle
+		// timer. As in idle_reconnect, allow the client timer to expire too
+		// and verify it does not redial until the SOCKS request arrives.
+		assert!(timeout(Duration::from_millis(800), server.accept()).await.is_err());
 		release.send(false)?;
 		let request = async {
 			if udp.is_some() {
