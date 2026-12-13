@@ -79,7 +79,7 @@ tempfile = "3"
 # that gates reqwest's experimental HTTP/3 client; declare it so a build that
 # sets it isn't flagged as an unknown cfg.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(reqwest_unstable)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(reqwest_unstable)', 'cfg(wind_quinn_early_auth)'] }
 
 [[bench]]
 name = "codspeed"

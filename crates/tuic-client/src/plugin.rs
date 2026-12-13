@@ -117,6 +117,7 @@ impl RelayPath {
 	async fn connect<F: Future<Output = eyre::Result<ConnectedRelay>>>(
 		self,
 		timeout: Duration,
+		disable_heartbeat: bool,
 		dial: impl FnOnce(Arc<AppContext>, Option<UdpSocketFactory>) -> F,
 	) -> eyre::Result<Arc<dyn Outbound>> {
 		let connected = match &self {
@@ -128,7 +129,7 @@ impl RelayPath {
 				}
 			},
 		};
-		let outbound = connected.start_poll().await?;
+		let outbound = connected.start_poll(disable_heartbeat.then_some(timeout)).await?;
 		Ok(match self {
 			Self::Direct { .. } => outbound,
 			Self::Proxied(chain) => chain.wrap(outbound),
@@ -147,15 +148,25 @@ enum ConnectedRelay {
 }
 
 impl ConnectedRelay {
-	async fn start_poll(self) -> eyre::Result<Arc<dyn Outbound>> {
+	async fn start_poll(self, on_demand: Option<Duration>) -> eyre::Result<Arc<dyn Outbound>> {
+		#[cfg(not(wind_quinn_early_auth))]
+		eyre::ensure!(on_demand.is_none(), "disable_heartbeat requires the patched Wind build");
 		match self {
 			Self::Quinn(outbound) => {
-				outbound.start_poll().await?;
+				match on_demand {
+					#[cfg(wind_quinn_early_auth)]
+					Some(timeout) => outbound.start_on_demand(timeout)?,
+					_ => outbound.start_poll().await?,
+				}
 				Ok(outbound)
 			}
 			#[cfg(not(target_arch = "loongarch64"))]
 			Self::Quiche(outbound) => {
-				outbound.start_poll().await?;
+				match on_demand {
+					#[cfg(wind_quinn_early_auth)]
+					Some(timeout) => outbound.start_on_demand(timeout)?,
+					_ => outbound.start_poll().await?,
+				}
 				Ok(outbound)
 			}
 		}
@@ -196,6 +207,10 @@ pub async fn build_quinn_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::R
 }
 
 async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<dyn Outbound>> {
+	eyre::ensure!(
+		!relay.early_auth || (cfg!(wind_quinn_early_auth) && relay.zero_rtt_handshake),
+		"early_auth requires patched Quinn and zero_rtt_handshake = true"
+	);
 	install_crypto_provider();
 	let path = RelayPath::prepare(ctx, &relay).await?;
 	let sni = server_name(&relay);
@@ -223,14 +238,20 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 		err => eyre::Report::new(err),
 	})?;
 
+	eyre::ensure!(
+		!relay.idle_padding || (cfg!(wind_quinn_early_auth) && !relay.idle_padding_threshold.is_zero()),
+		"idle_padding requires patched Quinn and a positive idle_padding_threshold"
+	);
 	let transport = QuinnTransportOptions {
+		#[cfg(wind_quinn_early_auth)]
+		idle_padding_threshold: relay.idle_padding.then_some(relay.idle_padding_threshold),
 		initial_mtu: Some(relay.initial_mtu),
 		min_mtu: Some(relay.min_mtu),
 		gso: Some(relay.gso),
 		pmtu: Some(relay.pmtu),
 	};
 	let peer_addr = path.peer();
-	path.connect(relay.timeout, |ctx, socket_factory| async move {
+	path.connect(relay.timeout, relay.disable_heartbeat, |ctx, socket_factory| async move {
 		let opts = TuicOutboundOpts {
 			peer_addr,
 			peer_resolver: peer_resolver(&relay),
@@ -253,12 +274,15 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 			max_concurrent_uni_streams: None,
 			send_window: Some(relay.send_window),
 			stream_receive_window: Some(u64::from(relay.receive_window)),
-			max_idle_time: None,
+			max_idle_time: Some(relay.max_idle_time),
 			udp_relay_mode: relay.udp_relay_mode,
 			socket_factory,
 			socket_wrapper: None,
 			crypto_wrapper: None,
 		};
+		#[cfg(wind_quinn_early_auth)]
+		let outbound = TuicOutbound::new_with_transport_and_auth(ctx, opts, transport, relay.early_auth).await?;
+		#[cfg(not(wind_quinn_early_auth))]
 		let outbound = TuicOutbound::new_with_transport(ctx, opts, transport).await?;
 		Ok(ConnectedRelay::Quinn(Arc::new(outbound)))
 	})
@@ -335,7 +359,7 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 		connection,
 	};
 
-	path.connect(relay.timeout, |ctx, socket_factory| async move {
+	path.connect(relay.timeout, relay.disable_heartbeat, |ctx, socket_factory| async move {
 		let outbound =
 			TuicheOutbound::new_with_socket_factory_and_pq(ctx, opts, socket_factory, relay.prefer_post_quantum).await?;
 		Ok(ConnectedRelay::Quiche(Arc::new(outbound)))
@@ -406,6 +430,11 @@ impl TuicClientPlugin {
 
 impl Plugin<ClientRouter> for TuicClientPlugin {
 	async fn build(self, app: App<ClientRouter>) -> eyre::Result<App<ClientRouter>> {
+		#[cfg(not(wind_quinn_early_auth))]
+		eyre::ensure!(
+			!self.cfg.relay.early_auth && !self.cfg.relay.disable_heartbeat && !self.cfg.relay.idle_padding,
+			"early_auth, disable_heartbeat and idle_padding require a patched Wind build"
+		);
 		let auth = match self.cfg.validate()? {
 			Some(credentials) => AuthMode::Password {
 				username: String::from_utf8_lossy(credentials.username).into_owned(),
@@ -538,7 +567,7 @@ mod tests {
 		let path = RelayPath::prepare(ctx.clone(), &relay).await?;
 		let (started, observed) = tokio::sync::oneshot::channel();
 		let limit = Duration::from_secs(5);
-		let mut handshake = Box::pin(path.connect(limit, |ctx, factory| async move {
+		let mut handshake = Box::pin(path.connect(limit, false, |ctx, factory| async move {
 			assert!(factory.is_some());
 			let _ = started.send(ctx.token.clone());
 			std::future::pending().await

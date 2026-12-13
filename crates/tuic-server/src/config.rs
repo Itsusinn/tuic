@@ -162,6 +162,10 @@ pub struct Config {
 	#[educe(Default = false)]
 	pub zero_rtt_handshake: bool,
 
+	/// Admit replayable TCP/UDP traffic before Finished on a valid Quinn early token.
+	#[educe(Default = false)]
+	pub early_auth: bool,
+
 	#[educe(Default = true)]
 	pub dual_stack: bool,
 
@@ -688,6 +692,14 @@ fn generate_random_alphanumeric_string(min: usize, max: usize) -> String {
 }
 
 impl Config {
+	pub(crate) fn validate_early_auth(&self) -> eyre::Result<()> {
+		eyre::ensure!(
+			!self.early_auth || (self.zero_rtt_handshake && self.backend.mode == BackendMode::Quinn),
+			"early_auth requires the quinn backend and zero_rtt_handshake = true"
+		);
+		Ok(())
+	}
+
 	pub fn migrate(&mut self) {
 		#[allow(deprecated)]
 		{
@@ -1037,6 +1049,7 @@ pub async fn parse_config(cli: Cli, env_state: EnvState) -> eyre::Result<Config>
 
 	config.migrate();
 
+	config.validate_early_auth()?;
 	config.validate_outbound_rules()?;
 
 	if config.data_dir.to_str() == Some("") {
@@ -1098,6 +1111,30 @@ mod tests {
 
 	use super::*;
 	use crate::legacy::{AclPortSpec, AclProtocol};
+
+	#[tokio::test]
+	async fn early_auth_config_roundtrip() -> eyre::Result<()> {
+		assert!(!test_parse_config("", ".toml").await?.early_auth);
+		assert!(test_parse_config("early_auth = true", ".toml").await.is_err());
+		for (text, ext) in [
+			("early_auth = true\nzero_rtt_handshake = true", ".toml"),
+			(r#"{"early_auth":true,"zero_rtt_handshake":true}"#, ".json"),
+			("early_auth: true\nzero_rtt_handshake: true", ".yaml"),
+		] {
+			let cfg = test_parse_config(text, ext).await?;
+			assert!(cfg.early_auth);
+			assert!(toml::from_str::<Config>(&toml::to_string(&cfg)?)?.early_auth);
+		}
+		assert!(
+			test_parse_config(
+				"early_auth = true\nzero_rtt_handshake = true\n[backend]\nmode = 'quiche'",
+				".toml"
+			)
+			.await
+			.is_err()
+		);
+		Ok(())
+	}
 
 	#[tokio::test]
 	async fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {

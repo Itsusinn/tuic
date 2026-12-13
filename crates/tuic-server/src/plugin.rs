@@ -83,6 +83,11 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		if cfg.tls.ech.is_some() && cfg.backend.mode != crate::config::BackendMode::Quiche {
 			eyre::bail!("tls.ech currently requires the quiche backend; rustls has no server ECH support");
 		}
+		cfg.validate_early_auth()?;
+		eyre::ensure!(
+			!cfg.early_auth || cfg!(wind_quinn_early_auth),
+			"early_auth requires a patched Wind build"
+		);
 		cfg.validate_outbound_rules()?;
 
 		// DNS resolver
@@ -223,6 +228,8 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 						send_window: quinn.send_window,
 						receive_window: quinn.receive_window,
 						zero_rtt,
+						#[cfg(wind_quinn_early_auth)]
+						early_auth: cfg.early_auth,
 						initial_mtu: quinn.initial_mtu,
 						min_mtu: quinn.min_mtu,
 						gso: quinn.gso,

@@ -16,3 +16,46 @@ async fn quinn_zero_rtt_config_tcp_and_udp_relay() -> eyre::Result<()> {
 async fn quiche_zero_rtt_config_tcp_and_udp_relay() -> eyre::Result<()> {
 	relay::exercise(Backend::Quiche, Backend::Quinn, true).await
 }
+
+#[cfg(wind_quinn_early_auth)]
+#[tokio::test]
+async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
+	use std::time::Duration;
+
+	use tuic_tests::{TempDataDir, install_crypto_provider, quinn_server_config, tuic_client_config};
+	use uuid::Uuid;
+	install_crypto_provider();
+	tokio::time::timeout(Duration::from_secs(25), async {
+		let dir = TempDataDir::new("no-heartbeat");
+		let id = Uuid::new_v4();
+		let mut server_cfg = quinn_server_config("127.0.0.1:0".parse()?, dir.path().to_path_buf(), id, "local", true);
+		server_cfg.early_auth = true;
+		server_cfg.backend.quinn.max_idle_time = Duration::from_millis(700);
+		let server = tuic_server::run(server_cfg).await?;
+		for backend in [
+			Backend::Quinn,
+			#[cfg(not(target_arch = "loongarch64"))]
+			Backend::Quiche,
+		] {
+			let mut cfg = tuic_client_config(server.local_addr.port(), 0, id, "local", true, backend);
+			cfg.relay.early_auth = backend == Backend::Quinn;
+			cfg.relay.disable_heartbeat = true;
+			let client = tuic_client::run(cfg).await?;
+			let socks = client.socks5_addr.to_string();
+			let result = async {
+				relay::exchange(&socks).await?;
+				// Reopen from TCP and again from a fresh UDP association.
+				tokio::time::sleep(Duration::from_millis(1600)).await;
+				relay::exchange(&socks).await?;
+				tokio::time::sleep(Duration::from_millis(1600)).await;
+				relay::exchange_udp(&socks).await
+			}
+			.await;
+			client.shutdown().await;
+			result?;
+		}
+		server.shutdown().await;
+		Ok::<_, eyre::Report>(())
+	})
+	.await?
+}

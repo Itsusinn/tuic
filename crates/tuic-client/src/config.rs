@@ -74,8 +74,32 @@ struct ConfigFile {
 	#[educe(Default(expression = UdpRelayMode::Native))]
 	pub udp_relay_mode: UdpRelayMode,
 
+	/// On patched Quinn, a resumed TCP request may send the CONNECT
+	/// header before handshake completion.
 	#[educe(Default = false)]
 	pub zero_rtt_handshake: bool,
+
+	/// Allow replayable early authentication and TCP/UDP data before Finished.
+	#[educe(Default = false)]
+	pub early_auth: bool,
+
+	/// Suppress periodic TUIC heartbeat traffic without disabling incoming streams.
+	#[educe(Default = false)]
+	pub disable_heartbeat: bool,
+
+	/// Quinn idle timeout. Zero disables the local limit. Both peers must
+	/// opt out to retain a connection indefinitely.
+	#[educe(Default(expression = Duration::from_secs(30)))]
+	#[serde(with = "humantime_serde")]
+	pub max_idle_time: Duration,
+
+	/// Pad the first Quinn application datagram after silence to 1200 bytes.
+	#[educe(Default = false)]
+	pub idle_padding: bool,
+
+	#[educe(Default(expression = Duration::from_secs(30)))]
+	#[serde(with = "humantime_serde")]
+	pub idle_padding_threshold: Duration,
 
 	#[educe(Default(expression = Duration::from_secs(8)))]
 	#[serde(with = "humantime_serde")]
@@ -261,6 +285,11 @@ impl From<ConfigFile> for Config {
 				quiche: file.backend.quiche,
 				alpn: file.tls.alpn,
 				zero_rtt_handshake: file.zero_rtt_handshake,
+				early_auth: file.early_auth,
+				disable_heartbeat: file.disable_heartbeat,
+				max_idle_time: file.max_idle_time,
+				idle_padding: file.idle_padding,
+				idle_padding_threshold: file.idle_padding_threshold,
 				disable_sni: file.tls.disable_sni,
 				sni: file.tls.sni,
 				timeout: file.timeout,
@@ -299,6 +328,11 @@ impl From<Config> for ConfigFile {
 			ipstack_prefer: relay.ipstack_prefer,
 			udp_relay_mode: relay.udp_relay_mode,
 			zero_rtt_handshake: relay.zero_rtt_handshake,
+			early_auth: relay.early_auth,
+			disable_heartbeat: relay.disable_heartbeat,
+			max_idle_time: relay.max_idle_time,
+			idle_padding: relay.idle_padding,
+			idle_padding_threshold: relay.idle_padding_threshold,
 			timeout: relay.timeout,
 			heartbeat: relay.heartbeat,
 			gc_interval: relay.gc_interval,
@@ -405,6 +439,28 @@ pub struct Relay {
 
 	#[educe(Default = false)]
 	pub zero_rtt_handshake: bool,
+
+	/// Allow replayable early authentication and TCP/UDP data before Finished.
+	#[educe(Default = false)]
+	pub early_auth: bool,
+
+	/// Suppress periodic TUIC heartbeat traffic without disabling incoming streams.
+	#[educe(Default = false)]
+	pub disable_heartbeat: bool,
+
+	/// Quinn idle timeout. Zero disables the local limit. Both peers must
+	/// opt out to retain a connection indefinitely.
+	#[educe(Default(expression = Duration::from_secs(30)))]
+	#[serde(with = "humantime_serde")]
+	pub max_idle_time: Duration,
+
+	/// Pad the first Quinn application datagram after silence to 1200 bytes.
+	#[educe(Default = false)]
+	pub idle_padding: bool,
+
+	#[educe(Default(expression = Duration::from_secs(30)))]
+	#[serde(with = "humantime_serde")]
+	pub idle_padding_threshold: Duration,
 
 	#[educe(Default = false)]
 	pub disable_sni: bool,
@@ -573,6 +629,21 @@ pub(crate) struct LocalCredentials<'a> {
 impl Config {
 	/// Return the complete SOCKS credential pair, if configured, after validating startup options.
 	pub(crate) fn validate(&self) -> eyre::Result<Option<LocalCredentials<'_>>> {
+		if self.relay.early_auth && (!self.relay.zero_rtt_handshake || self.relay.backend_mode != BackendMode::Quinn) {
+			bail!("early_auth requires the quinn backend and zero_rtt_handshake = true");
+		}
+		if self.relay.idle_padding && self.relay.backend_mode != BackendMode::Quinn {
+			bail!("idle_padding requires the quinn backend");
+		}
+		if self.relay.idle_padding && self.relay.idle_padding_threshold.is_zero() {
+			bail!("idle_padding_threshold must be positive");
+		}
+		if !self.relay.max_idle_time.is_zero() && self.relay.max_idle_time.as_millis() == 0 {
+			bail!("max_idle_time must be zero or at least 1ms");
+		}
+		if self.relay.heartbeat.is_zero() {
+			bail!("heartbeat must be positive, use disable_heartbeat to disable keepalives");
+		}
 		if self.relay.ech_config_list.is_some() && self.relay.disable_sni {
 			eyre::bail!("tls.ech_config_list cannot be combined with tls.disable_sni");
 		}
@@ -872,6 +943,72 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn relay_options_roundtrip() -> eyre::Result<()> {
+		let defaults = Config::default();
+		assert_eq!(defaults.relay.max_idle_time, Duration::from_secs(30));
+		assert!(!defaults.relay.idle_padding);
+		assert_eq!(defaults.relay.idle_padding_threshold, Duration::from_secs(30));
+		for options in [
+			"idle_padding = true\nidle_padding_threshold = '0s'",
+			"idle_padding = true\n[backend]\nmode = 'quiche'",
+			"max_idle_time = '100us'",
+		] {
+			assert!(toml::from_str::<Config>(options).is_err());
+		}
+		let unlimited: Config = toml::from_str("max_idle_time = '0s'")?;
+		assert!(unlimited.relay.max_idle_time.is_zero());
+		assert!(!defaults.relay.disable_heartbeat);
+		assert!(!defaults.relay.early_auth);
+		assert!(toml::from_str::<Config>("early_auth = true").is_err());
+		assert!(
+			toml::from_str::<Config>(
+				r#"early_auth = true
+zero_rtt_handshake = true
+[backend]
+mode = "quiche""#
+			)
+			.is_err()
+		);
+		let cfg: Config = toml::from_str(
+			r#"
+server = "localhost:443"
+disable_heartbeat = true
+max_idle_time = "10m"
+idle_padding = true
+idle_padding_threshold = "20s"
+zero_rtt_handshake = true
+early_auth = true
+[relay]
+disable_heartbeat = false
+heartbeat = "7s"
+"#,
+		)?;
+		let parsed: Config = toml::from_str(&toml::to_string(&cfg)?)?;
+		assert_eq!(parsed.relay.max_idle_time, Duration::from_secs(600));
+		assert!(parsed.relay.idle_padding);
+		assert_eq!(parsed.relay.idle_padding_threshold, Duration::from_secs(20));
+		assert!(parsed.relay.disable_heartbeat);
+		assert!(parsed.relay.early_auth);
+		assert_eq!(parsed.relay.heartbeat, Duration::from_secs(7));
+		let legacy: Config = toml::from_str("[relay]\nserver = \"localhost:443\"\ndisable_heartbeat = true")?;
+		assert!(legacy.relay.disable_heartbeat);
+		for (text, ext) in [
+			(
+				r#"{"server":"localhost:443","early_auth":true,"disable_heartbeat":true,"zero_rtt_handshake":true}"#,
+				".json",
+			),
+			(
+				"server: localhost:443\nearly_auth: true\ndisable_heartbeat: true\nzero_rtt_handshake: true",
+				".yaml",
+			),
+		] {
+			let cfg = test_parse_config(text, ext)?;
+			assert!(cfg.relay.early_auth && cfg.relay.disable_heartbeat);
+		}
+		Ok(())
+	}
 
 	#[test]
 	fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {

@@ -31,7 +31,7 @@ pub async fn exercise(server: Backend, client: Backend, zero_rtt: bool) -> Resul
 	result.wrap_err("TCP/UDP relay deadline exceeded")?
 }
 
-async fn exchange(socks: &str) -> Result<()> {
+pub(super) async fn exchange(socks: &str) -> Result<()> {
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let target = listener.local_addr()?;
 	let peer = async {
@@ -52,6 +52,10 @@ async fn exchange(socks: &str) -> Result<()> {
 	};
 	tokio::try_join!(peer, client)?;
 
+	exchange_udp(socks).await
+}
+
+pub(super) async fn exchange_udp(socks: &str) -> Result<()> {
 	let echo = UdpSocket::bind("127.0.0.1:0").await?;
 	let target = echo.local_addr()?;
 	let peer = echo_udp(&echo);
