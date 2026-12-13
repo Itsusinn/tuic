@@ -107,7 +107,7 @@ async fn check_server_groups(backend: Backend, preferred_by_server: NamedGroup) 
 	cfg.tls.private_key = dir.path().join("server.key");
 	std::fs::write(&cfg.tls.certificate, cert.cert.pem())?;
 	std::fs::write(&cfg.tls.private_key, cert.signing_key.serialize_pem())?;
-	cfg.tls.prefer_post_quantum = true;
+	cfg.security.prefer_post_quantum = true;
 	let mut roots = rustls::RootCertStore::empty();
 	roots.add(cert.cert.der().clone())?;
 	let server = timeout(deadline, tuic_server::run(cfg)).await??;

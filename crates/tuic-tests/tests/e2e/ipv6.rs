@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use tracing::info;
-use tuic_server::config::ExperimentalConfig;
+use tuic_server::config::SecurityConfig;
 use tuic_tests::{run_tcp_echo_server, run_udp_echo_server, test_tcp_through_socks5, test_udp_through_socks5};
 use uuid::Uuid;
 
@@ -80,7 +80,7 @@ async fn ipv6_server_client_relay() -> eyre::Result<()> {
 		// off or the relay is rejected before it reaches the outbound. The IPv4
 		// test sets this too; the IPv6 test previously relied on the default
 		// (guard on) and silently passed only because it made no assertions.
-		experimental: ExperimentalConfig {
+		security: SecurityConfig {
 			drop_loopback: false,
 			..Default::default()
 		},

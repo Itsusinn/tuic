@@ -245,6 +245,10 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 	let transport = QuinnTransportOptions {
 		#[cfg(wind_quinn_early_auth)]
 		idle_padding_threshold: relay.idle_padding.then_some(relay.idle_padding_threshold),
+		#[cfg(wind_quinn_early_auth)]
+		handshake_buffer: relay.handshake_buffer,
+		#[cfg(wind_quinn_early_auth)]
+		fast_handshake_recovery: relay.fast_handshake_recovery,
 		initial_mtu: Some(relay.initial_mtu),
 		min_mtu: Some(relay.min_mtu),
 		gso: Some(relay.gso),
@@ -432,8 +436,12 @@ impl Plugin<ClientRouter> for TuicClientPlugin {
 	async fn build(self, app: App<ClientRouter>) -> eyre::Result<App<ClientRouter>> {
 		#[cfg(not(wind_quinn_early_auth))]
 		eyre::ensure!(
-			!self.cfg.relay.early_auth && !self.cfg.relay.disable_heartbeat && !self.cfg.relay.idle_padding,
-			"early_auth, disable_heartbeat and idle_padding require a patched Wind build"
+			!self.cfg.relay.early_auth
+				&& !self.cfg.relay.disable_heartbeat
+				&& !self.cfg.relay.idle_padding
+				&& self.cfg.relay.handshake_buffer != Some(true)
+				&& self.cfg.relay.fast_handshake_recovery != Some(true),
+			"early_auth, disable_heartbeat, idle_padding and handshake optimizations require a patched Wind build"
 		);
 		let auth = match self.cfg.validate()? {
 			Some(credentials) => AuthMode::Password {

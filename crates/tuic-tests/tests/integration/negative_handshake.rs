@@ -45,8 +45,8 @@ async fn start_server(
 	// The relay targets are loopback echo servers, so the loopback/private
 	// guards must stay off or they would reject the target before the ACL is
 	// consulted (confusing the rejection source in the ACL test).
-	cfg.experimental.drop_loopback = false;
-	cfg.experimental.drop_private = false;
+	cfg.security.drop_loopback = false;
+	cfg.security.drop_private = false;
 	tuic_server::run(cfg).await.expect("negative test server failed to start")
 }
 

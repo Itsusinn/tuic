@@ -39,10 +39,11 @@ pub fn quiche_server_config(
 		},
 		data_dir,
 		zero_rtt_handshake: zero_rtt,
-		experimental: tuic_server::config::ExperimentalConfig {
+		security: tuic_server::config::SecurityConfig {
 			// Echo servers run on 127.0.0.1, so loopback must be allowed.
 			drop_loopback: false,
 			drop_private: false,
+			..Default::default()
 		},
 		..Default::default()
 	};
@@ -84,10 +85,11 @@ pub fn quinn_server_config(
 		},
 		data_dir,
 		zero_rtt_handshake: zero_rtt,
-		experimental: tuic_server::config::ExperimentalConfig {
+		security: tuic_server::config::SecurityConfig {
 			// Echo servers run on 127.0.0.1, so loopback must be allowed.
 			drop_loopback: false,
 			drop_private: false,
+			..Default::default()
 		},
 		..Default::default()
 	}

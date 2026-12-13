@@ -12,9 +12,9 @@ use wind_core::{
 	utils::{StackPrefer, is_private_ip},
 };
 
-use crate::config::ExperimentalConfig;
+use crate::config::SecurityConfig;
 
-pub(crate) fn check_destination(addr: SocketAddr, restrictions: &ExperimentalConfig) -> eyre::Result<()> {
+pub(crate) fn check_destination(addr: SocketAddr, restrictions: &SecurityConfig) -> eyre::Result<()> {
 	// IPv4-mapped IPv6 destinations reach the same host as their IPv4 form, and
 	// a connect to the unspecified address (`0.0.0.0`, `::`) reaches this host.
 	let ip = addr.ip().to_canonical();
@@ -31,7 +31,7 @@ pub(crate) struct GuardedOutbound {
 	pub inner: Arc<dyn Outbound>,
 	pub resolver: Arc<dyn Resolver>,
 	pub ip_mode: Option<StackPrefer>,
-	pub restrictions: ExperimentalConfig,
+	pub restrictions: SecurityConfig,
 }
 
 impl GuardedOutbound {
@@ -172,7 +172,7 @@ mod tests {
 			inner: inner.clone(),
 			resolver,
 			ip_mode,
-			restrictions: ExperimentalConfig::default(),
+			restrictions: SecurityConfig::default(),
 		};
 		(guard, inner)
 	}
@@ -220,7 +220,7 @@ mod tests {
 		};
 		let router = TuicRouter::new(&cfg, resolver.clone(), None)?;
 		assert!(matches!(router.route(&context(target.clone())).await?, RouteAction::Forward(name) if name == "v6"));
-		let outbound = make_guarded_outbound_action(&rule, resolver.clone(), Duration::from_secs(1), &cfg.experimental);
+		let outbound = make_guarded_outbound_action(&rule, resolver.clone(), Duration::from_secs(1), &cfg.security);
 		let (_, stream) = tokio::io::duplex(1);
 		let result = tokio::time::timeout(
 			Duration::from_secs(2),
@@ -234,9 +234,10 @@ mod tests {
 				.is_err()
 		);
 
-		let restrictions = ExperimentalConfig {
+		let restrictions = SecurityConfig {
 			drop_loopback: false,
 			drop_private: false,
+			..Default::default()
 		};
 		let outbound = make_guarded_outbound_action(&rule, resolver, Duration::from_secs(1), &restrictions);
 		let (mut client, stream) = tokio::io::duplex(1);
@@ -273,12 +274,8 @@ mod tests {
 			router.route(&context(target.clone())).await?,
 			RouteAction::Forward(_)
 		));
-		let outbound = make_guarded_outbound_action(
-			&cfg.outbound.default,
-			resolver.clone(),
-			Duration::from_secs(1),
-			&cfg.experimental,
-		);
+		let outbound =
+			make_guarded_outbound_action(&cfg.outbound.default, resolver.clone(), Duration::from_secs(1), &cfg.security);
 		let (_, stream) = tokio::io::duplex(1);
 		let error = outbound.handle_tcp(context(target), Box::new(stream)).await.err();
 		assert!(error.is_some_and(|error| error.to_string().contains("loopback address rejected")));
@@ -343,9 +340,10 @@ mod tests {
 			("[2001:db8::1]:80", true, true, false),
 		];
 		for (addr, drop_loopback, drop_private, rejected) in cases {
-			let restrictions = ExperimentalConfig {
+			let restrictions = SecurityConfig {
 				drop_loopback,
 				drop_private,
+				..Default::default()
 			};
 			assert_eq!(check_destination(addr.parse()?, &restrictions).is_err(), rejected, "{addr}");
 		}
@@ -414,7 +412,7 @@ mod tests {
 			inner: inner.clone(),
 			resolver: resolver.clone(),
 			ip_mode: None,
-			restrictions: ExperimentalConfig::default(),
+			restrictions: SecurityConfig::default(),
 		};
 		let (tx, _responses) = mpsc::channel(1);
 		let (send, rx) = mpsc::channel(1);
@@ -473,7 +471,7 @@ mod tests {
 			inner: Arc::new(RefusingOutbound),
 			resolver: resolver("203.0.113.1", "::1", &[])?,
 			ip_mode: None,
-			restrictions: ExperimentalConfig::default(),
+			restrictions: SecurityConfig::default(),
 		};
 		let (tx, mut responses) = mpsc::channel(1);
 		let (send, rx) = mpsc::channel(1);

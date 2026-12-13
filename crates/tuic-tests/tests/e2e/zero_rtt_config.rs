@@ -29,7 +29,10 @@ async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
 		let dir = TempDataDir::new("no-heartbeat");
 		let id = Uuid::new_v4();
 		let mut server_cfg = quinn_server_config("127.0.0.1:0".parse()?, dir.path().to_path_buf(), id, "local", true);
-		server_cfg.early_auth = true;
+		server_cfg.experimental.early_auth = true;
+		server_cfg.experimental.handshake_copy = Some(true);
+		server_cfg.experimental.fast_handshake_recovery = Some(true);
+		server_cfg.experimental.handshake_buffer = Some(true);
 		server_cfg.backend.quinn.max_idle_time = Duration::from_millis(700);
 		let server = tuic_server::run(server_cfg).await?;
 		for backend in [
@@ -40,6 +43,11 @@ async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
 			let mut cfg = tuic_client_config(server.local_addr.port(), 0, id, "local", true, backend);
 			cfg.relay.early_auth = backend == Backend::Quinn;
 			cfg.relay.disable_heartbeat = true;
+			if backend == Backend::Quinn {
+				cfg.relay.handshake_buffer = Some(true);
+				cfg.relay.fast_handshake_recovery = Some(true);
+				cfg.relay.idle_padding = true;
+			}
 			let client = tuic_client::run(cfg).await?;
 			let socks = client.socks5_addr.to_string();
 			let result = async {

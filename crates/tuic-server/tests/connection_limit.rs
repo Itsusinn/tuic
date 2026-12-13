@@ -45,8 +45,8 @@ impl Harness {
 		cfg.restful.enabled = restful;
 		cfg.restful.addr = SocketAddr::from(([127, 0, 0, 1], 0));
 		cfg.restful.maximum_clients_per_user = maximum;
-		cfg.experimental.drop_loopback = false;
-		cfg.experimental.drop_private = false;
+		cfg.security.drop_loopback = false;
+		cfg.security.drop_private = false;
 		let mut roots = rustls::RootCertStore::empty();
 		roots.add(rustls::pki_types::CertificateDer::from(cert.cert))?;
 		let mut tls = rustls::ClientConfig::builder()

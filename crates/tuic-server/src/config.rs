@@ -10,7 +10,7 @@ use educe::Educe;
 use eyre::WrapErr;
 use figment::{
 	Figment,
-	providers::{Format, Serialized, Toml, Yaml},
+	providers::{Format, Toml, Yaml},
 };
 use figment_json5::Json5;
 use rand::{RngExt, distr::Alphanumeric, rng};
@@ -128,7 +128,7 @@ fn default_restful_addr() -> SocketAddr {
 
 #[derive(Deserialize, Serialize, Educe)]
 #[educe(Default)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct Config {
 	pub sniffer: wind_core::sniff::TlsSnifferConfig,
 	pub log_level: LogLevel,
@@ -161,10 +161,6 @@ pub struct Config {
 
 	#[educe(Default = false)]
 	pub zero_rtt_handshake: bool,
-
-	/// Admit replayable TCP/UDP traffic before Finished on a valid Quinn early token.
-	#[educe(Default = false)]
-	pub early_auth: bool,
 
 	#[educe(Default = true)]
 	pub dual_stack: bool,
@@ -208,6 +204,7 @@ pub struct Config {
 	#[educe(Default(expression = Vec::new()))]
 	pub rules: Vec<wind_core::rule::Rule>,
 
+	pub security: SecurityConfig,
 	pub experimental: ExperimentalConfig,
 
 	#[serde(default)]
@@ -314,25 +311,10 @@ pub enum BackendMode {
 
 const PREFER_POST_QUANTUM_DEFAULT: bool = true;
 
-fn prefer_post_quantum_is_default(value: &bool) -> bool {
-	*value == PREFER_POST_QUANTUM_DEFAULT
-}
-
 #[derive(Deserialize, Serialize, Educe)]
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct TlsConfig {
-	/// Prefer X25519MLKEM768 and allow classical clients. Quiche applies the
-	/// server's preference. Quinn/rustls negotiates in the client's group order.
-	// Omit the default from Figment's serialized defaults so a file using the alias
-	// does not deserialize as a duplicate field.
-	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
-	#[serde(
-		rename = "prefer-post-quantum",
-		alias = "prefer_post_quantum",
-		skip_serializing_if = "prefer_post_quantum_is_default"
-	)]
-	pub prefer_post_quantum: bool,
 	/// Optional ECH key pair for the quiche backend.
 	pub ech: Option<EchConfig>,
 	pub self_sign: bool,
@@ -581,12 +563,107 @@ pub struct QuicheCongestionControlConfig {
 
 #[derive(Deserialize, Serialize, Educe, Clone)]
 #[educe(Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ExperimentalConfig {
+	/// Admit replayable TCP/UDP traffic before Finished on a valid Quinn early token.
+	#[educe(Default = false)]
+	pub early_auth: bool,
+
+	/// Override the Quinn overlay's bounded queue for packets arriving before their keys.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub handshake_buffer: Option<bool>,
+	/// Override early CRYPTO recovery and cross-space PTO probing during resumption.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub fast_handshake_recovery: Option<bool>,
+
+	/// Repeat the server handshake flight once. None retains the environment fallback.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub handshake_copy: Option<bool>,
+	/// Zero means an immediate copy. Ignored unless handshake_copy is enabled.
+	#[serde(with = "humantime_serde")]
+	#[educe(Default(expression = Duration::from_millis(10)))]
+	pub handshake_copy_delay: Duration,
+}
+
+#[derive(Deserialize, Serialize, Educe, Clone)]
+#[educe(Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+	/// Prefer hybrid key exchange while allowing classical clients.
+	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
+	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
+	pub prefer_post_quantum: bool,
 	#[educe(Default = true)]
 	pub drop_loopback: bool,
 	#[educe(Default = true)]
 	pub drop_private: bool,
+}
+
+// Use the derived wire format after moving legacy keys, before applying
+// defaults. An explicit security setting always wins, even when true.
+fn migrate_sections(values: &mut figment::value::Dict) -> eyre::Result<()> {
+	use figment::value::{Dict, Value};
+
+	if let Some(section) = values.remove("experiment") {
+		eyre::ensure!(
+			!values.contains_key("experimental"),
+			"use only one of experimental and experiment"
+		);
+		values.insert("experimental".into(), section);
+	}
+	let mut take_table = |key: &str| -> eyre::Result<Dict> {
+		match values.remove(key) {
+			None => Ok(Dict::new()),
+			Some(Value::Dict(_, table)) => Ok(table),
+			Some(_) => eyre::bail!("{key} must be a table"),
+		}
+	};
+	let mut experimental = take_table("experimental")?;
+	let mut security = take_table("security")?;
+	if let Some(Value::Dict(_, tls)) = values.get_mut("tls") {
+		eyre::ensure!(
+			!(tls.contains_key("prefer-post-quantum") && tls.contains_key("prefer_post_quantum")),
+			"duplicate tls.prefer-post-quantum"
+		);
+		for key in ["prefer-post-quantum", "prefer_post_quantum"] {
+			if let Some(value) = tls.remove(key)
+				&& !security.contains_key("prefer-post-quantum")
+				&& !security.contains_key("prefer_post_quantum")
+			{
+				security.insert(key.into(), value);
+			}
+		}
+	}
+	if let Some(value) = experimental.remove("zero_rtt_handshake") {
+		values.insert("zero_rtt_handshake".into(), value);
+	}
+
+	for key in ["drop_loopback", "drop_private"] {
+		if let Some(value) = experimental.remove(key) {
+			security.entry(key.to_owned()).or_insert(value);
+		}
+	}
+	if let Some(value) = values.remove("early_auth") {
+		experimental.entry("early_auth".to_owned()).or_insert(value);
+	}
+	values.insert("security".into(), Value::from(security));
+	values.insert("experimental".into(), Value::from(experimental));
+	Ok(())
+}
+
+impl<'de> Deserialize<'de> for Config {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		use serde::de::Error;
+		let mut values = figment::value::Dict::deserialize(deserializer)?;
+		migrate_sections(&mut values).map_err(D::Error::custom)?;
+		Self::deserialize(&figment::value::Value::from(values)).map_err(D::Error::custom)
+	}
+}
+
+impl Serialize for Config {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		Self::serialize(self, serializer)
+	}
 }
 
 /// Serialize `Vec<Rule>` as an array of strings.
@@ -694,8 +771,15 @@ fn generate_random_alphanumeric_string(min: usize, max: usize) -> String {
 impl Config {
 	pub(crate) fn validate_early_auth(&self) -> eyre::Result<()> {
 		eyre::ensure!(
-			!self.early_auth || (self.zero_rtt_handshake && self.backend.mode == BackendMode::Quinn),
-			"early_auth requires the quinn backend and zero_rtt_handshake = true"
+			!(self.experimental.early_auth
+				|| self.experimental.handshake_buffer == Some(true)
+				|| self.experimental.fast_handshake_recovery == Some(true))
+				|| (self.zero_rtt_handshake && self.backend.mode == BackendMode::Quinn),
+			"early_auth and handshake optimizations require the quinn backend and zero_rtt_handshake = true"
+		);
+		eyre::ensure!(
+			self.experimental.handshake_copy != Some(true) || self.experimental.early_auth,
+			"handshake_copy requires early_auth = true"
 		);
 		Ok(())
 	}
@@ -1004,7 +1088,7 @@ pub async fn parse_config(cli: Cli, env_state: EnvState) -> eyre::Result<Config>
 		return Err(eyre::eyre!("Config file not found: {}", cfg_path.display()));
 	}
 
-	let figmet = Figment::from(Serialized::defaults(Config::default()));
+	let figmet = Figment::new();
 
 	// Priority: TUIC_CONFIG_FORMAT > file extension
 	let format = if let Some(ref env_format) = env_state.tuic_config_format {
@@ -1112,9 +1196,77 @@ mod tests {
 	use super::*;
 	use crate::legacy::{AclPortSpec, AclProtocol};
 
+
+	#[test]
+	fn config_sections_reject_ambiguity() {
+		for input in [
+			"[experiment]\n[experimental]",
+			"[tls]\nprefer-post-quantum = true\nprefer_post_quantum = false",
+			"[security]\nprefer-post-quantum = true\nprefer_post_quantum = false",
+			"[experimental]\nhandshake_bufffer = false",
+		] {
+			assert!(toml::from_str::<Config>(input).is_err(), "{input}");
+		}
+	}
+
+	#[tokio::test]
+	async fn security_and_handshake_settings() -> eyre::Result<()> {
+		let cfg = test_parse_config(
+			r#"
+early_auth = false
+zero_rtt_handshake = false
+[tls]
+prefer_post_quantum = true
+[experiment]
+drop_loopback = true
+drop_private = false
+zero_rtt_handshake = true
+early_auth = true
+handshake_buffer = false
+fast_handshake_recovery = true
+handshake_copy = true
+handshake_copy_delay = "0ms"
+[security]
+drop_loopback = false
+prefer-post-quantum = false
+"#,
+			".toml",
+		)
+		.await?;
+		assert!(cfg.zero_rtt_handshake && cfg.experimental.early_auth);
+		assert!(!cfg.security.drop_loopback && !cfg.security.drop_private);
+		assert!(!cfg.security.prefer_post_quantum);
+		assert_eq!(cfg.experimental.handshake_buffer, Some(false));
+		assert_eq!(cfg.experimental.fast_handshake_recovery, Some(true));
+		assert_eq!(cfg.experimental.handshake_copy, Some(true));
+		assert!(cfg.experimental.handshake_copy_delay.is_zero());
+		let text = toml::to_string(&cfg)?;
+		let parsed: toml::Value = toml::from_str(&text)?;
+		assert_eq!(parsed["security"]["drop_private"].as_bool(), Some(false));
+		assert_eq!(parsed["security"]["prefer-post-quantum"].as_bool(), Some(false));
+		assert!(parsed["experimental"].get("drop_loopback").is_none());
+		assert!(parsed["tls"].get("prefer-post-quantum").is_none());
+		assert!(parsed.get("early_auth").is_none());
+		assert_eq!(toml::from_str::<Config>(&text)?.experimental.handshake_copy, Some(true));
+		assert!(
+			test_parse_config("[experimental]\nhandshake_copy = true", ".toml")
+				.await
+				.is_err()
+		);
+		let old = test_parse_config(
+			r#"{"experimental":{"drop_loopback":false},"tls":{"prefer-post-quantum":false}}"#,
+			".json",
+		)
+		.await?;
+		assert!(!old.security.drop_loopback && old.security.drop_private && !old.security.prefer_post_quantum);
+		assert_eq!(old.experimental.handshake_copy, None);
+		assert_eq!(old.experimental.handshake_copy_delay, std::time::Duration::from_millis(10));
+		Ok(())
+	}
+
 	#[tokio::test]
 	async fn early_auth_config_roundtrip() -> eyre::Result<()> {
-		assert!(!test_parse_config("", ".toml").await?.early_auth);
+		assert!(!test_parse_config("", ".toml").await?.experimental.early_auth);
 		assert!(test_parse_config("early_auth = true", ".toml").await.is_err());
 		for (text, ext) in [
 			("early_auth = true\nzero_rtt_handshake = true", ".toml"),
@@ -1122,8 +1274,8 @@ mod tests {
 			("early_auth: true\nzero_rtt_handshake: true", ".yaml"),
 		] {
 			let cfg = test_parse_config(text, ext).await?;
-			assert!(cfg.early_auth);
-			assert!(toml::from_str::<Config>(&toml::to_string(&cfg)?)?.early_auth);
+			assert!(cfg.experimental.early_auth);
+			assert!(toml::from_str::<Config>(&toml::to_string(&cfg)?)?.experimental.early_auth);
 		}
 		assert!(
 			test_parse_config(
@@ -1139,27 +1291,19 @@ mod tests {
 	#[tokio::test]
 	async fn prefer_post_quantum_config_roundtrip() -> eyre::Result<()> {
 		let default = test_parse_config("", ".toml").await?;
-		assert_eq!(default.tls.prefer_post_quantum, PREFER_POST_QUANTUM_DEFAULT);
+		assert_eq!(default.security.prefer_post_quantum, PREFER_POST_QUANTUM_DEFAULT);
 		for key in ["prefer-post-quantum", "prefer_post_quantum"] {
 			let cfg = test_parse_config(&format!("[tls]\n{key} = true"), ".toml").await?;
-			assert!(cfg.tls.prefer_post_quantum);
+			assert!(cfg.security.prefer_post_quantum);
 			let disabled = test_parse_config(&format!("[tls]\n{key} = false"), ".toml").await?;
-			assert!(!disabled.tls.prefer_post_quantum);
+			assert!(!disabled.security.prefer_post_quantum);
 		}
-		// Omitted while it matches the build default, so a file spelling the alias
-		// cannot collide with Figment's serialized defaults.
-		let serialized = toml::to_string(&default.tls)?;
-		assert!(!serialized.contains("prefer-post-quantum"));
-		assert_eq!(
-			toml::from_str::<TlsConfig>(&serialized)?.prefer_post_quantum,
-			PREFER_POST_QUANTUM_DEFAULT
-		);
 		let toggled = test_parse_config(
 			&format!("[tls]\nprefer-post-quantum = {}", !PREFER_POST_QUANTUM_DEFAULT),
 			".toml",
 		)
 		.await?;
-		assert!(toml::to_string(&toggled.tls)?.contains("prefer-post-quantum"));
+		assert!(toml::to_string(&toggled.security)?.contains("prefer-post-quantum"));
 		Ok(())
 	}
 

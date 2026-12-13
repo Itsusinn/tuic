@@ -26,7 +26,7 @@ use wind_geodata::GeoData;
 use wind_socks::action::{SocksOutbound, SocksOutboundOpts};
 
 use crate::{
-	config::{ExperimentalConfig, OutboundRule},
+	config::{OutboundRule, SecurityConfig},
 	destination_guard::{GuardedOutbound, check_destination},
 	legacy::acl_to_rules,
 };
@@ -105,7 +105,7 @@ pub fn make_guarded_outbound_action(
 	rule: &OutboundRule,
 	resolver: Arc<dyn wind_core::Resolver>,
 	stream_timeout: Duration,
-	restrictions: &ExperimentalConfig,
+	restrictions: &SecurityConfig,
 ) -> Arc<dyn Outbound> {
 	let inner = make_outbound_action(rule, resolver.clone(), stream_timeout);
 	if !restrictions.drop_loopback && !restrictions.drop_private {
@@ -211,7 +211,7 @@ fn make_direct_opts(
 }
 
 pub struct TuicRouter {
-	experimental: ExperimentalConfig,
+	security: SecurityConfig,
 	resolver: Arc<dyn wind_core::Resolver>,
 	acl_engine: Option<AclEngine>,
 }
@@ -256,7 +256,7 @@ impl TuicRouter {
 		};
 
 		Ok(Self {
-			experimental: cfg.experimental.clone(),
+			security: cfg.security.clone(),
 			resolver,
 			acl_engine,
 		})
@@ -288,11 +288,11 @@ impl TuicRouter {
 		ctx: &FlowContext,
 		domain: Option<&str>,
 	) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
-		let need_resolve = self.experimental.drop_loopback || self.experimental.drop_private;
+		let need_resolve = self.security.drop_loopback || self.security.drop_private;
 
 		if need_resolve {
 			let resolved = resolve_target(&ctx.target, self.resolver.as_ref()).await?;
-			if let Err(error) = check_destination(resolved, &self.experimental) {
+			if let Err(error) = check_destination(resolved, &self.security) {
 				tracing::debug!(resolved = %resolved, %error, "dropping connection");
 				return Ok((RouteAction::Reject(error.to_string()), ctx.target.clone()));
 			}

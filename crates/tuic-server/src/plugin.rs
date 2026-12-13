@@ -85,8 +85,11 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		}
 		cfg.validate_early_auth()?;
 		eyre::ensure!(
-			!cfg.early_auth || cfg!(wind_quinn_early_auth),
-			"early_auth requires a patched Wind build"
+			cfg!(wind_quinn_early_auth)
+				|| (!cfg.experimental.early_auth
+					&& cfg.experimental.handshake_buffer != Some(true)
+					&& cfg.experimental.fast_handshake_recovery != Some(true)),
+			"early_auth and handshake optimizations require a patched Wind build"
 		);
 		cfg.validate_outbound_rules()?;
 
@@ -116,17 +119,11 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		let stream_timeout = cfg.stream_timeout;
 		let app = app.add_outbound(
 			"default",
-			wind_adapter::make_guarded_outbound_action(
-				&cfg.outbound.default,
-				resolver.clone(),
-				stream_timeout,
-				&cfg.experimental,
-			),
+			wind_adapter::make_guarded_outbound_action(&cfg.outbound.default, resolver.clone(), stream_timeout, &cfg.security),
 		);
 		let mut app = app;
 		for (name, rule) in std::mem::take(&mut cfg.outbound.named) {
-			let handler =
-				wind_adapter::make_guarded_outbound_action(&rule, resolver.clone(), stream_timeout, &cfg.experimental);
+			let handler = wind_adapter::make_guarded_outbound_action(&rule, resolver.clone(), stream_timeout, &cfg.security);
 			app = app.add_outbound(name, handler);
 		}
 
@@ -161,7 +158,7 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		let server = cfg.server;
 		let auth_timeout = cfg.auth_timeout;
 		let zero_rtt = cfg.zero_rtt_handshake;
-		let prefer_post_quantum = cfg.tls.prefer_post_quantum;
+		let prefer_post_quantum = cfg.security.prefer_post_quantum;
 		let bound_addr = self.bound_addr;
 
 		// Inbound factory
@@ -229,7 +226,15 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 						receive_window: quinn.receive_window,
 						zero_rtt,
 						#[cfg(wind_quinn_early_auth)]
-						early_auth: cfg.early_auth,
+						early_auth: cfg.experimental.early_auth,
+						#[cfg(wind_quinn_early_auth)]
+						handshake_buffer: cfg.experimental.handshake_buffer,
+						#[cfg(wind_quinn_early_auth)]
+						fast_handshake_recovery: cfg.experimental.fast_handshake_recovery,
+						#[cfg(wind_quinn_early_auth)]
+						handshake_copy: cfg.experimental.handshake_copy,
+						#[cfg(wind_quinn_early_auth)]
+						handshake_copy_delay: cfg.experimental.handshake_copy_delay,
 						initial_mtu: quinn.initial_mtu,
 						min_mtu: quinn.min_mtu,
 						gso: quinn.gso,

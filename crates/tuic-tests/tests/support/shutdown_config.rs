@@ -3,7 +3,7 @@ use std::{
 	net::{Ipv4Addr, SocketAddr},
 };
 
-use tuic_server::{Config, config::ExperimentalConfig};
+use tuic_server::{Config, config::SecurityConfig};
 use tuic_tests::TempDataDir;
 
 pub fn any_loopback_addr() -> SocketAddr {
@@ -48,9 +48,10 @@ pub fn build_server_config_with_user(uuid: uuid::Uuid, password: &str) -> (Confi
 			// guards must be off or the relay target is rejected before it ever
 			// reaches the outbound (this used to make the test pass with zero
 			// traffic actually flowing).
-			experimental: ExperimentalConfig {
+			security: SecurityConfig {
 				drop_loopback: false,
 				drop_private: false,
+				..Default::default()
 			},
 			..Default::default()
 		},

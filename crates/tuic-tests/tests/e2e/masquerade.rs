@@ -155,9 +155,10 @@ async fn masquerade_reverse_proxies_http3_probes() -> eyre::Result<()> {
 			upstream: format!("http://{}", upstream.addr),
 		},
 		data_dir: std::env::temp_dir().join("wind-masquerade-test"),
-		experimental: tuic_server::config::ExperimentalConfig {
+		security: tuic_server::config::SecurityConfig {
 			drop_loopback: false,
 			drop_private: false,
+			..Default::default()
 		},
 		..Default::default()
 	};
