@@ -17,7 +17,6 @@ async fn quiche_zero_rtt_config_tcp_and_udp_relay() -> eyre::Result<()> {
 	relay::exercise(Backend::Quiche, Backend::Quinn, true).await
 }
 
-#[cfg(wind_quinn_early_auth)]
 #[tokio::test]
 async fn no_heartbeat_tcp_and_udp_relay() -> eyre::Result<()> {
 	use std::time::Duration;

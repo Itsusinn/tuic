@@ -12,7 +12,6 @@ mod ech;
 mod echo;
 mod graceful_shutdown;
 mod guard_drop;
-#[cfg(wind_quinn_early_auth)]
 mod idle_heartbeat;
 mod negative_handshake;
 mod post_quantum;

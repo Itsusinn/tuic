@@ -84,13 +84,6 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 			eyre::bail!("tls.ech currently requires the quiche backend; rustls has no server ECH support");
 		}
 		cfg.validate_early_auth()?;
-		eyre::ensure!(
-			cfg!(wind_quinn_early_auth)
-				|| (!cfg.experimental.early_auth
-					&& cfg.experimental.handshake_buffer != Some(true)
-					&& cfg.experimental.fast_handshake_recovery != Some(true)),
-			"early_auth and handshake optimizations require a patched Wind build"
-		);
 		cfg.validate_outbound_rules()?;
 
 		// DNS resolver
@@ -225,15 +218,10 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 						send_window: quinn.send_window,
 						receive_window: quinn.receive_window,
 						zero_rtt,
-						#[cfg(wind_quinn_early_auth)]
 						early_auth: cfg.experimental.early_auth,
-						#[cfg(wind_quinn_early_auth)]
 						handshake_buffer: cfg.experimental.handshake_buffer,
-						#[cfg(wind_quinn_early_auth)]
 						fast_handshake_recovery: cfg.experimental.fast_handshake_recovery,
-						#[cfg(wind_quinn_early_auth)]
 						handshake_copy: cfg.experimental.handshake_copy,
-						#[cfg(wind_quinn_early_auth)]
 						handshake_copy_delay: cfg.experimental.handshake_copy_delay,
 						initial_mtu: quinn.initial_mtu,
 						min_mtu: quinn.min_mtu,

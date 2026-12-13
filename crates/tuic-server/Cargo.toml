@@ -11,9 +11,6 @@ readme.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(wind_quinn_early_auth)'] }
-
 [features]
 default = ["quinn"]
 jemallocator = ["tikv-jemallocator"]
@@ -22,14 +19,14 @@ quinn = ["wind-tuic/quinn"]
 [dependencies]
 
 # Wind framework
-wind-core = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9" }
-wind-base = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9" }
-wind-dns = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9" }
-wind-socks = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9" }
+wind-core = { workspace = true }
+wind-base = { workspace = true }
+wind-dns = { workspace = true }
+wind-socks = { workspace = true }
 wind-tuic = { workspace = true, features = ["server", "quinn", "masquerade"] }
-wind-acme = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9", features = ["http01"] }
-wind-acl = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9" }
-wind-geodata = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9" }
+wind-acme = { workspace = true, features = ["http01"] }
+wind-acl = { workspace = true }
+wind-geodata = { workspace = true }
 
 toml = "1.0"
 clap = { version = "4", features = ["derive"] }
@@ -92,7 +89,7 @@ rand = "0.10"
 wind-tuic = { workspace = true, features = ["quiche"] }
 
 [dev-dependencies]
-wind-quic = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9", default-features = false, features = ["quinn"] }
+wind-quic = { workspace = true, features = ["quinn"] }
 reqwest = { version = "0.13", default-features = false}
 ip_network = "0.4"
 tempfile = "3"

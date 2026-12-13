@@ -149,23 +149,19 @@ enum ConnectedRelay {
 
 impl ConnectedRelay {
 	async fn start_poll(self, on_demand: Option<Duration>) -> eyre::Result<Arc<dyn Outbound>> {
-		#[cfg(not(wind_quinn_early_auth))]
-		eyre::ensure!(on_demand.is_none(), "disable_heartbeat requires the patched Wind build");
 		match self {
 			Self::Quinn(outbound) => {
 				match on_demand {
-					#[cfg(wind_quinn_early_auth)]
 					Some(timeout) => outbound.start_on_demand(timeout)?,
-					_ => outbound.start_poll().await?,
+					None => outbound.start_poll().await?,
 				}
 				Ok(outbound)
 			}
 			#[cfg(not(target_arch = "loongarch64"))]
 			Self::Quiche(outbound) => {
 				match on_demand {
-					#[cfg(wind_quinn_early_auth)]
 					Some(timeout) => outbound.start_on_demand(timeout)?,
-					_ => outbound.start_poll().await?,
+					None => outbound.start_poll().await?,
 				}
 				Ok(outbound)
 			}
@@ -208,8 +204,8 @@ pub async fn build_quinn_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::R
 
 async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<dyn Outbound>> {
 	eyre::ensure!(
-		!relay.early_auth || (cfg!(wind_quinn_early_auth) && relay.zero_rtt_handshake),
-		"early_auth requires patched Quinn and zero_rtt_handshake = true"
+		!relay.early_auth || relay.zero_rtt_handshake,
+		"early_auth requires zero_rtt_handshake = true"
 	);
 	install_crypto_provider();
 	let path = RelayPath::prepare(ctx, &relay).await?;
@@ -239,15 +235,12 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 	})?;
 
 	eyre::ensure!(
-		!relay.idle_padding || (cfg!(wind_quinn_early_auth) && !relay.idle_padding_threshold.is_zero()),
-		"idle_padding requires patched Quinn and a positive idle_padding_threshold"
+		!relay.idle_padding || !relay.idle_padding_threshold.is_zero(),
+		"idle_padding requires a positive idle_padding_threshold"
 	);
 	let transport = QuinnTransportOptions {
-		#[cfg(wind_quinn_early_auth)]
 		idle_padding_threshold: relay.idle_padding.then_some(relay.idle_padding_threshold),
-		#[cfg(wind_quinn_early_auth)]
 		handshake_buffer: relay.handshake_buffer,
-		#[cfg(wind_quinn_early_auth)]
 		fast_handshake_recovery: relay.fast_handshake_recovery,
 		initial_mtu: Some(relay.initial_mtu),
 		min_mtu: Some(relay.min_mtu),
@@ -284,10 +277,7 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 			socket_wrapper: None,
 			crypto_wrapper: None,
 		};
-		#[cfg(wind_quinn_early_auth)]
 		let outbound = TuicOutbound::new_with_transport_and_auth(ctx, opts, transport, relay.early_auth).await?;
-		#[cfg(not(wind_quinn_early_auth))]
-		let outbound = TuicOutbound::new_with_transport(ctx, opts, transport).await?;
 		Ok(ConnectedRelay::Quinn(Arc::new(outbound)))
 	})
 	.await
@@ -434,15 +424,6 @@ impl TuicClientPlugin {
 
 impl Plugin<ClientRouter> for TuicClientPlugin {
 	async fn build(self, app: App<ClientRouter>) -> eyre::Result<App<ClientRouter>> {
-		#[cfg(not(wind_quinn_early_auth))]
-		eyre::ensure!(
-			!self.cfg.relay.early_auth
-				&& !self.cfg.relay.disable_heartbeat
-				&& !self.cfg.relay.idle_padding
-				&& self.cfg.relay.handshake_buffer != Some(true)
-				&& self.cfg.relay.fast_handshake_recovery != Some(true),
-			"early_auth, disable_heartbeat, idle_padding and handshake optimizations require a patched Wind build"
-		);
 		let auth = match self.cfg.validate()? {
 			Some(credentials) => AuthMode::Password {
 				username: String::from_utf8_lossy(credentials.username).into_owned(),

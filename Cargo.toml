@@ -15,20 +15,20 @@ repository = "https://github.com/Itsusinn/tuic"
 [workspace.dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-# Includes the ECH rejection and HRR fixes needed by the ECH client path.
-rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs"] }
-wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9", default-features = false }
-quinn = { package = "wind-quinn", version = "=0.1.0-0ebaf7e.1", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
-quinn-proto = { package = "wind-quinn-proto", version = "=0.1.0-0ebaf7e.1", default-features = false }
-quinn-congestions = { version = "=0.1.0", default-features = false }
-
-# Wind 0.2.2 uses the published wind-quiche family. Only the Quinn
-# early-auth overlay needs patches here. Keep the original crate identities
-# across TLS consumers and update all three from a single Wind snapshot.
-[patch.crates-io]
-rustls = { git = "https://github.com/rust-proxy/wind", rev = "3ae9db571f9b4751ddb14579007de389eb516d2f" }
-wind-quinn = { git = "https://github.com/rust-proxy/wind", rev = "3ae9db571f9b4751ddb14579007de389eb516d2f" }
-wind-quinn-proto = { git = "https://github.com/rust-proxy/wind", rev = "3ae9db571f9b4751ddb14579007de389eb516d2f" }
+# Use the same TLS types as wind-quinn and the Wind certificate resolver.
+rustls = { package = "wind-rustls", version = "=0.23.48-1", default-features = false, features = ["aws-lc-rs"] }
+wind-base = "=0.3.0"
+wind-core = "=0.3.0"
+wind-dns = "=0.3.0"
+wind-socks = "=0.3.0"
+wind-acme = "=0.3.0"
+wind-acl = "=0.3.0"
+wind-geodata = "=0.3.0"
+wind-quic = { version = "=0.3.0", default-features = false }
+wind-tuic = { version = "=0.3.0", default-features = false }
+quinn = { package = "wind-quinn", version = "=0.1.0-0ebaf7e.2", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
+quinn-proto = { package = "wind-quinn-proto", version = "=0.1.0-0ebaf7e.2", default-features = false }
+quinn-congestions = { version = "=0.2.0", default-features = false }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

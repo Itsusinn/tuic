@@ -4,8 +4,7 @@
 # test (tests/masquerade.rs) pulls reqwest with its `http3` feature as an
 # unconditional dependency, so this flag is required for any default build/test
 # that compiles `tuic-tests`; it is inert for crates that don't turn on http3.
-# Enable Wind's Quinn extensions together with the three pinned Git patches.
-rustflags = ["--cfg", "reqwest_unstable", "--cfg", "wind_quinn_early_auth"]
+rustflags = ["--cfg", "reqwest_unstable"]
 
 [env]
 # Rust's i686 Linux targets require SSE2. Use the same baseline for BoringSSL.
@@ -25,10 +24,3 @@ BORING_BSSL_RUST_CPPLIB_armv7_unknown_linux_musleabi = "static:-bundle=stdc++"
 BORING_BSSL_RUST_CPPLIB_armv7_unknown_linux_musleabihf = "static:-bundle=stdc++"
 BORING_BSSL_RUST_CPPLIB_i686_unknown_linux_musl = "static:-bundle=stdc++"
 BORING_BSSL_RUST_CPPLIB_x86_64_unknown_linux_musl = "static:-bundle=stdc++"
-
-[net]
-# Fetch the Wind and quiche fork Git dependencies with the `git` CLI instead of
-# libgit2. The quiche fork carries a very large number of remote branches and
-# its history is tens of MB, which libgit2 fetches slowly; breeze already uses
-# the CLI fetcher for the same dependencies.
-git-fetch-with-cli = true

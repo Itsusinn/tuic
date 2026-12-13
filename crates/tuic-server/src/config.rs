@@ -569,7 +569,7 @@ pub struct ExperimentalConfig {
 	#[educe(Default = false)]
 	pub early_auth: bool,
 
-	/// Override the Quinn overlay's bounded queue for packets arriving before their keys.
+	/// Override the Quinn's bounded queue for packets arriving before their keys.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub handshake_buffer: Option<bool>,
 	/// Override early CRYPTO recovery and cross-space PTO probing during resumption.
