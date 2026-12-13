@@ -7,7 +7,9 @@ TUIC 协议服务端实现。
 - 服务端：<https://rust-proxy.github.io/tuic/server/>
 - 快速开始：<https://rust-proxy.github.io/tuic/getting-started/>
 - Docker 部署：<https://rust-proxy.github.io/tuic/docker/>
-- 配置编辑器：<https://rust-proxy.github.io/config-editor/?schema=tuic-server>
+- 配置工作室：<https://rust-proxy.github.io/config-studio/?schema=tuic-server>
+
+回环和私有地址限制移至 `[security]`，默认仍开启。Quinn 提前认证默认关闭，启用前请了解[早数据的重放风险](../../docs/experimental.md)。
 
 协议规范见 <https://rust-proxy.github.io/wind/zh/protocols/tuic/>。
 

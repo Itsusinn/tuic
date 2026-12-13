@@ -6,7 +6,9 @@ TUIC 协议客户端实现，提供本地 SOCKS5 服务与 TCP/UDP 端口转发�
 
 - 客户端：<https://rust-proxy.github.io/tuic/client/>
 - 快速开始：<https://rust-proxy.github.io/tuic/getting-started/>
-- 配置编辑器：<https://rust-proxy.github.io/config-editor/?schema=tuic-client>
+- 配置工作室：<https://rust-proxy.github.io/config-studio/?schema=tuic-client>
+
+客户端可关闭周期性保活，空闲超时后按需重连。Quinn 提前认证默认关闭，启用前请了解[早数据的重放风险](../../docs/experimental.md)。
 
 协议规范见 <https://rust-proxy.github.io/wind/zh/protocols/tuic/>。
 

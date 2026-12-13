@@ -9,13 +9,21 @@ TUIC 通过 QUIC 中继 TCP 和 UDP 流量。本仓库源自 `tuic-protocol/tuic
 - **`tuic-server`** 支持 UUID 和密码认证、TLS 证书与 ACME 自动签发、ACL 和 Clash 规则路由、可配置出站及 REST 管理 API。[服务端文档](https://rust-proxy.github.io/tuic/server/)
 - **`tuic-client`** 提供本地 SOCKS5、TCP 和 UDP 端口转发，并支持断线重连。[客户端文档](https://rust-proxy.github.io/tuic/client/)
 
-两端均接受 TOML、JSON/JSON5 和 YAML。可以在浏览器中本地生成配置。[服务端配置编辑器](https://rust-proxy.github.io/config-editor/?schema=tuic-server) · [客户端配置编辑器](https://rust-proxy.github.io/config-editor/?schema=tuic-client)
+两端均接受 TOML、JSON/JSON5 和 YAML。可以在浏览器中本地生成配置。[服务端配置工作室](https://rust-proxy.github.io/config-studio/?schema=tuic-server) · [客户端配置工作室](https://rust-proxy.github.io/config-studio/?schema=tuic-client)
 
 ## 快速开始
 
 按操作系统和 CPU 架构下载对应的程序。[下载稳定版](https://github.com/Itsusinn/tuic/releases/latest) · [全部版本](https://github.com/Itsusinn/tuic/releases)
 
 站点手册包含源码构建、服务端与客户端配置，以及 SOCKS5 连通性验证步骤。[快速入门](https://rust-proxy.github.io/tuic/getting-started/) · [Docker 部署](https://rust-proxy.github.io/tuic/docker/)
+
+## v2.3.0 配置变更
+
+- 两端都在 `[security]` 设置 `prefer-post-quantum`。服务端的 `drop_loopback` 和 `drop_private` 也移到这里。三项默认开启，旧配置仍可读取。
+- 使用 Quinn 时，两端可在顶层启用 `zero_rtt_handshake`，再在 `[experimental]` 启用 `early_auth`。两项默认关闭。**早数据可能被重放**，目标端可能重复收到 TCP 数据或 UDP 数据报。
+- 客户端可设置 `experimental.disable_heartbeat = true` 停止周期性保活。空闲超时后，有新业务且允许重连时才重新连接。
+
+[查看两端配置示例、握手优化与旧配置迁移说明](docs/experimental.md)
 
 ## 测试与开发
 
