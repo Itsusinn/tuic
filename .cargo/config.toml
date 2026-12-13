@@ -4,7 +4,8 @@
 # test (tests/masquerade.rs) pulls reqwest with its `http3` feature as an
 # unconditional dependency, so this flag is required for any default build/test
 # that compiles `tuic-tests`; it is inert for crates that don't turn on http3.
-rustflags = ["--cfg", "reqwest_unstable"]
+# Enable Wind's Quinn extensions together with the three pinned Git patches.
+rustflags = ["--cfg", "reqwest_unstable", "--cfg", "wind_quinn_early_auth"]
 
 [env]
 # Rust's i686 Linux targets require SSE2. Use the same baseline for BoringSSL.

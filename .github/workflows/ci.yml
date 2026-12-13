@@ -38,7 +38,8 @@ jobs:
       # `--cfg reqwest_unstable` here so it stays enabled in CI. It is required
       # for the `tuic-tests` masquerade test, whose reqwest dependency turns on
       # the experimental `http3` feature (inert for `tuic-server`/`tuic-client`).
-      rustflags: "--cfg reqwest_unstable"
+      # Include the same Wind extensions in the release binaries as in local builds.
+      rustflags: "--cfg reqwest_unstable --cfg wind_quinn_early_auth"
       enable-tmate: false
       enable-sccache: true
       # The reusable workflow keys sccache caches by run id, so every run

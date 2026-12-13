@@ -17,24 +17,18 @@ aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nas
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Includes the ECH rejection and HRR fixes needed by the ECH client path.
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs"] }
-wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "9a392a8821ef0ce827a5b2e7596adc4a9ebc2ec1", default-features = false }
-quinn = { rev = "0ebaf7e2c9932e432ef5e7caf916291b02d8277e", git = "https://github.com/Tipuch/quinn.git", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
-quinn-proto = { rev = "0ebaf7e2c9932e432ef5e7caf916291b02d8277e", git = "https://github.com/Tipuch/quinn.git", default-features = false }
-quinn-congestions = { git = "https://github.com/rust-proxy/quinn-congestions.git", rev = "e481ba670cdb7cd29f7e48bd65ca590f185c04b3", default-features = false }
+wind-tuic = { git = "https://github.com/rust-proxy/wind", rev = "b75e19de8cb746f0d9ef2b9196a099893d8686c9", default-features = false }
+quinn = { package = "wind-quinn", version = "=0.1.0-0ebaf7e.1", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
+quinn-proto = { package = "wind-quinn-proto", version = "=0.1.0-0ebaf7e.1", default-features = false }
+quinn-congestions = { version = "=0.1.0", default-features = false }
 
-# Patch into the Wind quiche fork instead of the crates.io releases:
-# `datagram-socket` fixes the musl build with libc >= 0.2.169, and
-# `tokio-quiche` carries the 32-bit fix plus the `quiche_internal` feature that
-# `wind-quic` enables. `[patch]` is only honored in the root workspace manifest,
-# so it cannot be inherited from the Wind Git dependency and must be repeated
-# here. Keep this `rev` in sync with the `forks/quiche` submodule commit recorded
-# by the Wind revision pinned in the `wind-*` dependencies of the member crates.
+# Wind 0.2.2 uses the published wind-quiche family. Only the Quinn
+# early-auth overlay needs patches here. Keep the original crate identities
+# across TLS consumers and update all three from a single Wind snapshot.
 [patch.crates-io]
-# The core patch includes the 32-bit PRR arithmetic fix; tokio-quiche provides
-# Wind's TLS hooks and transport tuning, and datagram-socket fixes musl layouts.
-quiche = { git = "https://github.com/rust-proxy/quiche", rev = "4a75e1e0781812cec88aa4d0dd300d2b13546448" }
-datagram-socket = { git = "https://github.com/rust-proxy/quiche", rev = "4a75e1e0781812cec88aa4d0dd300d2b13546448" }
-tokio-quiche = { git = "https://github.com/rust-proxy/quiche", rev = "4a75e1e0781812cec88aa4d0dd300d2b13546448" }
+rustls = { git = "https://github.com/rust-proxy/wind", rev = "3ae9db571f9b4751ddb14579007de389eb516d2f" }
+wind-quinn = { git = "https://github.com/rust-proxy/wind", rev = "3ae9db571f9b4751ddb14579007de389eb516d2f" }
+wind-quinn-proto = { git = "https://github.com/rust-proxy/wind", rev = "3ae9db571f9b4751ddb14579007de389eb516d2f" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
