@@ -4,12 +4,15 @@
 mod forward;
 #[path = "../support/upstream_proxy.rs"]
 pub mod proxy_fixture;
+#[path = "../support/relay.rs"]
+mod relay;
 
 mod concurrency;
 #[cfg(not(target_arch = "loongarch64"))]
 mod ech;
 mod forwarding;
 mod ipv6;
+mod lazy_recovery;
 mod masquerade;
 mod payload_sizes;
 #[cfg(not(target_arch = "loongarch64"))]

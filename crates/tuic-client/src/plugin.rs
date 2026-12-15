@@ -3,10 +3,18 @@
 //! Creates a TUIC outbound connection, SOCKS5 inbound (via wind-socks),
 //! tunnel inbounds, and wires them together through App/Plugin builder.
 
-use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+	future::Future,
+	net::SocketAddr,
+	sync::{Arc, OnceLock},
+	time::Duration,
+};
 
 use eyre::WrapErr;
-use tokio::sync::watch;
+use tokio::{
+	sync::{Mutex, watch},
+	time::Instant,
+};
 use wind_base::{LazyOutbound, tunnel::TunnelTcpInbound};
 use wind_core::{
 	AppContext, InboundHooks, Outbound, Plugin, Resolver, RoutedFlow, Startup, SystemResolver,
@@ -119,7 +127,7 @@ impl RelayPath {
 		timeout: Duration,
 		disable_heartbeat: bool,
 		dial: impl FnOnce(Arc<AppContext>, Option<UdpSocketFactory>) -> F,
-	) -> eyre::Result<Arc<RelayOutbound>> {
+	) -> eyre::Result<EstablishedRelay> {
 		let connected = match &self {
 			Self::Direct { ctx, .. } => dial(ctx.clone(), None).await?,
 			Self::Proxied(chain) => tokio::select! {
@@ -130,13 +138,13 @@ impl RelayPath {
 			},
 		};
 		connected.start_poll(disable_heartbeat.then_some(timeout)).await?;
-		Ok(Arc::new(RelayOutbound {
+		Ok(EstablishedRelay {
 			relay: connected,
 			_chain: match self {
 				Self::Direct { .. } => None,
 				Self::Proxied(chain) => Some(chain),
 			},
-		}))
+		})
 	}
 }
 
@@ -173,14 +181,105 @@ impl ConnectedRelay {
 }
 
 /// Keep the upstream tunnel alive as long as the QUIC relay.
-pub struct RelayOutbound {
+struct EstablishedRelay {
 	relay: ConnectedRelay,
 	_chain: Option<ProxyChain>,
 }
 
+struct FirstDial {
+	ctx: Arc<AppContext>,
+	relay: Relay,
+	failure: Option<DialFailure>,
+}
+
+struct DialFailure {
+	at: Instant,
+	retry_after: Option<Duration>,
+	reason: String,
+}
+
+impl FirstDial {
+	async fn attempt(&mut self, requested: Instant) -> eyre::Result<EstablishedRelay> {
+		let delay = if let Some(failure) = &self.failure {
+			// Waiters that joined the failed attempt share its result. Only fresh
+			// traffic can initiate a retry, even if the relay has been idle.
+			let Some(previous) = failure.retry_after.filter(|_| requested >= failure.at) else {
+				eyre::bail!("{}", failure.reason);
+			};
+			let remaining = previous.saturating_sub(failure.at.elapsed());
+			if !remaining.is_zero() {
+				tokio::select! {
+					_ = self.ctx.cancelled() => eyre::bail!("TUIC setup cancelled"),
+					_ = tokio::time::sleep(remaining) => {}
+				}
+			}
+			previous.saturating_mul(2).min(self.relay.reconnect_max_backoff)
+		} else {
+			self.relay.reconnect_initial_backoff
+		};
+
+		dial(self.ctx.clone(), self.relay.clone()).await.inspect_err(|error| {
+			// A local TLS configuration error cannot be fixed by redialing.
+			let retry = !error.is::<TlsConfigError>() && !delay.is_zero() && !self.relay.reconnect_max_backoff.is_zero();
+			self.failure = Some(DialFailure {
+				at: Instant::now(),
+				retry_after: retry.then_some(delay),
+				reason: format!("{error:#}"),
+			});
+		})
+	}
+}
+
+/// Wind's LazyOutbound caches the result of its factory permanently. Only
+/// construct this owner there: a transient network error belongs to a dial.
+pub struct RelayOutbound {
+	ready: OnceLock<EstablishedRelay>,
+	pending: Mutex<Option<Box<FirstDial>>>,
+}
+
+impl RelayOutbound {
+	fn established(connection: EstablishedRelay) -> Arc<Self> {
+		Arc::new(Self {
+			ready: OnceLock::from(connection),
+			pending: Mutex::new(None),
+		})
+	}
+
+	fn deferred(ctx: Arc<AppContext>, relay: Relay) -> Arc<Self> {
+		Arc::new(Self {
+			ready: OnceLock::new(),
+			pending: Mutex::new(Some(Box::new(FirstDial {
+				ctx,
+				relay,
+				failure: None,
+			}))),
+		})
+	}
+
+	async fn connection(&self) -> eyre::Result<&ConnectedRelay> {
+		if let Some(ready) = self.ready.get() {
+			return Ok(&ready.relay);
+		}
+		let requested = Instant::now();
+		let mut pending = self.pending.lock().await;
+		if let Some(setup) = pending.as_mut() {
+			// Cancellation drops the attempt and any proxy chain. Keep the
+			// original configuration until a supervisor is running.
+			let connection = setup.attempt(requested).await?;
+			self.ready.get_or_init(|| connection);
+			*pending = None;
+		}
+		Ok(&self
+			.ready
+			.get()
+			.ok_or_else(|| eyre::eyre!("missing established relay"))?
+			.relay)
+	}
+}
+
 impl Outbound for RelayOutbound {
 	async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, ctx: RoutedFlow, stream: S) -> eyre::Result<()> {
-		match &self.relay {
+		match self.connection().await? {
 			ConnectedRelay::Quinn(out) => out.handle_tcp(ctx, stream).await,
 			#[cfg(not(target_arch = "loongarch64"))]
 			ConnectedRelay::Quiche(out) => out.handle_tcp(ctx, stream).await,
@@ -188,7 +287,7 @@ impl Outbound for RelayOutbound {
 	}
 
 	async fn handle_udp<R: DatagramReceiver>(&self, ctx: RoutedFlow, stream: UdpStream<R>) -> eyre::Result<()> {
-		match &self.relay {
+		match self.connection().await? {
 			ConnectedRelay::Quinn(out) => out.handle_udp(ctx, stream).await,
 			#[cfg(not(target_arch = "loongarch64"))]
 			ConnectedRelay::Quiche(out) => out.handle_udp(ctx, stream).await,
@@ -219,8 +318,12 @@ impl Outbound for ClientOutbound {
 
 /// Build the outbound selected by `backend.mode`.
 async fn build_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+	dial(ctx, relay).await.map(RelayOutbound::established)
+}
+
+async fn dial(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	match relay.backend_mode {
-		BackendMode::Quinn => build_quinn_outbound(ctx, relay).await,
+		BackendMode::Quinn => dial_quinn(ctx, relay).await,
 		#[cfg(not(target_arch = "loongarch64"))]
 		BackendMode::Quiche => build_quiche_outbound(ctx, relay).await,
 		#[cfg(target_arch = "loongarch64")]
@@ -244,13 +347,17 @@ fn install_crypto_provider() {
 /// (including `crate::tls` and the rustls client configuration it builds)
 /// without duplicating it.
 pub async fn build_quinn_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+	dial_quinn(ctx, relay).await.map(RelayOutbound::established)
+}
+
+async fn dial_quinn(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	tokio::select! {
 		_ = ctx.cancelled() => Err(eyre::eyre!("TUIC setup cancelled")),
 		result = tokio::time::timeout(relay.timeout, build_quinn_outbound_inner(ctx.clone(), relay)) => { result.wrap_err("TUIC setup timed out")? }
 	}
 }
 
-async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	eyre::ensure!(
 		!relay.early_auth || relay.zero_rtt_handshake,
 		"early_auth requires zero_rtt_handshake = true"
@@ -338,7 +445,7 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 /// disable_native_certs`, and the `[tls] certificates` list have no counterpart
 /// in the quiche TLS settings, so configuration validation rejects them.
 #[cfg(not(target_arch = "loongarch64"))]
-async fn build_quiche_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+async fn build_quiche_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	tokio::select! {
 		_ = ctx.cancelled() => Err(eyre::eyre!("TUIC setup cancelled")),
 		result = tokio::time::timeout(relay.timeout, build_quiche_outbound_inner(ctx.clone(), relay)) => { result.wrap_err("TUIC setup timed out")? }
@@ -346,7 +453,7 @@ async fn build_quiche_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Resu
 }
 
 #[cfg(not(target_arch = "loongarch64"))]
-async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	use wind_tuic::quiche::{
 		ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutboundOpts, UdpRelayMode as QuicheUdpRelayMode,
 	};
@@ -487,10 +594,13 @@ impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
 
 		let handler = if lazy {
 			// Lazy mode: defer QUIC connection until first traffic.
-			let setup_ctx = ctx;
-			ClientOutbound::Lazy(LazyOutbound::new(Box::pin(
-				async move { build_outbound(setup_ctx, relay).await },
-			)))
+			ClientOutbound::Lazy(LazyOutbound::new(Box::pin(async move {
+				if relay.reconnect {
+					Ok(RelayOutbound::deferred(ctx, relay))
+				} else {
+					build_outbound(ctx, relay).await
+				}
+			})))
 		} else {
 			// Eager mode: establish the QUIC connection immediately, and report
 			// a failure as a startup error. `build` already returns a `Result`,
@@ -540,6 +650,56 @@ mod tests {
 
 	use super::*;
 	use crate::config::UdpForward;
+
+	#[tokio::test]
+	async fn concurrent_first_requests_share_failure_and_shutdown_interrupts_backoff() -> eyre::Result<()> {
+		let silent = std::net::UdpSocket::bind("127.0.0.1:0")?;
+		let owner = AppHandle::new();
+		let relay = Relay {
+			server: ("127.0.0.1".into(), silent.local_addr()?.port()),
+			timeout: Duration::from_millis(100),
+			reconnect_initial_backoff: Duration::from_secs(30),
+			skip_cert_verify: true,
+			..Default::default()
+		};
+		let outbound = RelayOutbound::deferred(owner.context(), relay);
+		tokio::time::timeout(Duration::from_secs(5), async {
+			let (first, second) = tokio::join!(outbound.connection(), outbound.connection());
+			for result in [first, second] {
+				let error = result.err().ok_or_else(|| eyre::eyre!("silent relay connected"))?;
+				assert!(error.to_string().contains("timed out"), "{error:#}");
+			}
+			let mut retry = Box::pin(outbound.connection());
+			tokio::select! {
+				biased;
+				_ = &mut retry => eyre::bail!("retry did not wait for backoff"),
+				_ = tokio::task::yield_now() => owner.cancel(),
+			}
+			let error = retry.await.err().ok_or_else(|| eyre::eyre!("cancelled retry succeeded"))?;
+			assert!(error.to_string().contains("cancelled"), "{error:#}");
+			Ok(())
+		})
+		.await?
+	}
+
+	#[tokio::test]
+	async fn local_tls_configuration_failure_does_not_schedule_redial() -> eyre::Result<()> {
+		let owner = AppHandle::new();
+		let mut setup = FirstDial {
+			ctx: owner.context(),
+			relay: eager_config_that_cannot_be_set_up().relay,
+			failure: None,
+		};
+		let error = setup
+			.attempt(Instant::now())
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("invalid CA accepted"))?;
+		assert!(error.is::<TlsConfigError>());
+		assert!(matches!(setup.failure, Some(DialFailure { retry_after: None, .. })));
+		owner.cancel();
+		Ok(())
+	}
 
 	#[tokio::test]
 	async fn invalid_socket_and_transport_options_reach_the_backend() -> eyre::Result<()> {

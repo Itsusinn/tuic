@@ -1,10 +1,9 @@
 //! Fresh connections with 0-RTT enabled. Actual early-data acceptance is
 //! covered separately by the backend-specific zero_rtt_resumption modules.
 
-#[path = "../support/relay.rs"]
-mod relay;
-
 use tuic_tests::Backend;
+
+use super::relay;
 
 #[tokio::test]
 async fn quinn_zero_rtt_config_tcp_and_udp_relay() -> eyre::Result<()> {

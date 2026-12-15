@@ -60,6 +60,7 @@ LoongArch64 运行 Quinn 测试。其他目标同时测试 Quinn 和 Quiche，�
 | E2E `concurrency`、`payload_sizes`、`ipv6` | 多流并发、有限载荷边界、IPv6 地址和回环转发 |
 | E2E `zero_rtt_config` | 开启 0-RTT 配置后的首次连接仍能完成完整 TCP/UDP 转发 |
 | E2E `reconnect_*`、`udp_fragmentation_*` | 完整客户端重连及大于 MTU 的 UDP 分片转发 |
+| E2E `lazy_recovery` | Quinn 和 Quiche 客户端首次拨号超时，服务端上线后同一客户端恢复 SOCKS5 TCP/UDP 转发 |
 | E2E `restful_traffic_stats`、`masquerade` | 完整代理流量对应的统计、可选 HTTP/3 反向代理请求 |
 | 集成 `upstream_proxy` | outbound 释放、代理中断不直连回退、握手期间断线通知不丢失且不影响新连接、lazy 启动、SNI/ALPN、代理拒绝不直接拨号 |
 | 集成 `negative_handshake`、`tls_options` | 两后端的低层握手/鉴权/ACL 失败，以及 Quinn 的 SNI 和自定义 CA 行为 |
