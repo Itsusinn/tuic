@@ -56,16 +56,32 @@ async fn tuic_bind_failure_releases_restful_task_started_during_build() -> eyre:
 async fn shutdown_releases_server_sockets_and_cancels_caller() -> eyre::Result<()> {
 	let cancel = CancellationToken::new();
 	let any = SocketAddr::from(([127, 0, 0, 1], 0));
-	let server = tokio::time::timeout(
+	let mut server = tokio::time::timeout(
 		Duration::from_secs(5),
 		tuic_server::run_with_cancel(config(any, any), cancel.clone()),
 	)
 	.await??;
 	let quic = server.local_addr;
 	let restful = server.restful_addr.ok_or_else(|| eyre::eyre!("missing RESTful address"))?;
-	server.shutdown().await;
+	server.shutdown_result().await?;
 	assert!(cancel.is_cancelled());
 	let _quic = std::net::UdpSocket::bind(quic)?;
 	let _restful = std::net::TcpListener::bind(restful)?;
+	server.shutdown().await;
 	Ok(())
+}
+
+#[tokio::test]
+async fn caller_cancellation_completes_wait_successfully() -> eyre::Result<()> {
+	let cancel = CancellationToken::new();
+	let any = SocketAddr::from(([127, 0, 0, 1], 0));
+	let mut server = tokio::time::timeout(
+		Duration::from_secs(5),
+		tuic_server::run_with_cancel(config(any, any), cancel.clone()),
+	)
+	.await??;
+	cancel.cancel();
+	tokio::time::timeout(Duration::from_secs(5), server.wait()).await??;
+	let _quic = std::net::UdpSocket::bind(server.local_addr)?;
+	server.shutdown_result().await
 }

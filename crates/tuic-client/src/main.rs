@@ -64,14 +64,15 @@ async fn main() -> eyre::Result<()> {
 				)),
 		)
 		.try_init()?;
-	// Graceful shutdown: run until a shutdown signal, then cancel the client's
-	// token and let in-flight sessions drain.
-	let guard = tuic_client::run(cfg).await?;
+	let mut guard = tuic_client::run(cfg).await?;
 	tracing::info!("TUIC client SOCKS5 server listening on {}", guard.socks5_addr);
-	wind_core::shutdown_signal().await;
-	tracing::info!("Received shutdown signal, shutting down.");
-	guard.shutdown().await;
-	Ok(())
+	tokio::select! {
+		result = guard.wait() => result,
+		_ = wind_core::shutdown_signal() => {
+			tracing::info!("Received shutdown signal, shutting down.");
+			guard.shutdown_result().await
+		}
+	}
 }
 
 #[cfg(test)]

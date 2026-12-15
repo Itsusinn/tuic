@@ -57,16 +57,17 @@ async fn second_forwarder_build_failure_releases_the_first_socket() -> eyre::Res
 async fn shutdown_releases_client_sockets_and_cancels_caller() -> eyre::Result<()> {
 	let udp = free_udp_address()?;
 	let cancel = CancellationToken::new();
-	let client = tokio::time::timeout(
+	let mut client = tokio::time::timeout(
 		Duration::from_secs(5),
 		tuic_client::run_with_cancel(config(SocketAddr::from(([127, 0, 0, 1], 0)), udp), cancel.clone()),
 	)
 	.await??;
 	let socks = client.socks5_addr;
-	client.shutdown().await;
+	client.shutdown_result().await?;
 	assert!(cancel.is_cancelled());
 	let _udp = std::net::UdpSocket::bind(udp)?;
 	let _socks = std::net::TcpListener::bind(socks)?;
+	client.shutdown().await;
 	Ok(())
 }
 

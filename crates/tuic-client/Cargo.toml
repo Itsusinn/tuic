@@ -69,6 +69,7 @@ tikv-jemallocator = { version = "0.7", optional = true }
 wind-tuic = { workspace = true, features = ["quiche"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 fast-socks5 = { version = "1" }
 tempfile = "3"
 # Self-signed certificates for the `[tls]` trust-store tests.

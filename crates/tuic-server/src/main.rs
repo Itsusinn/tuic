@@ -26,9 +26,9 @@ async fn main() -> eyre::Result<()> {
 	};
 	let _guards = tuic_server::log::init(&cfg)?;
 
-	let guard = tuic_server::run(cfg).await?;
-
-	wind_core::shutdown_signal().await;
-	guard.shutdown().await;
-	Ok(())
+	let mut guard = tuic_server::run(cfg).await?;
+	tokio::select! {
+		result = guard.wait() => result,
+		_ = wind_core::shutdown_signal() => guard.shutdown_result().await,
+	}
 }

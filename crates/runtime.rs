@@ -2,15 +2,19 @@
 
 use std::{future::Future, time::Duration};
 
+use eyre::WrapErr;
+use tokio::time::{Instant, timeout_at};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use wind_core::{App, AppHandle, Outbound, Plugin, Router};
 
 type RunHandle = AbortOnDropHandle<eyre::Result<()>>;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Runtime {
 	handle: AppHandle,
-	// Present from launch until the result is consumed or shutdown takes ownership.
+	// Borrow the task across awaits so losing a select never interrupts Wind's drain.
 	run_task: Option<RunHandle>,
+	shutdown_deadline: Option<Instant>,
 }
 
 impl Drop for Runtime {
@@ -24,6 +28,7 @@ impl Runtime {
 		Self {
 			handle,
 			run_task: Some(AbortOnDropHandle::new(tokio::spawn(run))),
+			shutdown_deadline: None,
 		}
 	}
 
@@ -50,18 +55,28 @@ impl Runtime {
 		Ok(runtime)
 	}
 
-	/// Consume a completed handle so cleanup never polls it a second time.
-	async fn join_run(&mut self) -> Option<Result<eyre::Result<()>, tokio::task::JoinError>> {
-		let result = self.run_task.as_mut()?.await;
+	/// Only completion or expiry consumes the handle. Wind cancels its own
+	/// token before draining, so cancellation alone is not a run result.
+	pub(crate) async fn wait(&mut self) -> eyre::Result<()> {
+		let task = self
+			.run_task
+			.as_mut()
+			.ok_or_else(|| eyre::eyre!("application result already consumed"))?;
+		let result = match self.shutdown_deadline {
+			Some(deadline) => timeout_at(deadline, task)
+				.await
+				.wrap_err_with(|| format!("application shutdown timed out after {SHUTDOWN_TIMEOUT:?}")),
+			None => Ok(task.await),
+		};
+		// On timeout the abort-on-drop handle also stops the outstanding task.
 		self.run_task.take();
-		Some(result)
+		result?.wrap_err("application task failed")?
 	}
 
 	async fn exited(&mut self, application: &str) -> eyre::Report {
-		match self.join_run().await {
-			Some(Ok(Err(error))) => error,
-			Some(Err(error)) => eyre::eyre!("{application} task failed: {error}"),
-			_ => eyre::eyre!("{application} exited before reporting its bound address"),
+		match self.wait().await {
+			Err(error) => error,
+			Ok(()) => eyre::eyre!("{application} exited before reporting its bound address"),
 		}
 	}
 
@@ -81,11 +96,20 @@ impl Runtime {
 		}
 	}
 
-	pub(crate) async fn shutdown(&mut self) {
+	pub(crate) async fn shutdown(&mut self) -> eyre::Result<()> {
 		self.handle.cancel();
-		if let Some(task) = self.run_task.take() {
-			// App::run_until_with_ready drains listener and component tasks.
-			let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
+		if self.run_task.is_none() {
+			return Ok(());
+		}
+		self.shutdown_deadline
+			.get_or_insert_with(|| Instant::now() + SHUTDOWN_TIMEOUT);
+		self.wait().await
+	}
+
+	pub(crate) async fn rollback(mut self, startup: eyre::Report) -> eyre::Report {
+		match self.shutdown().await {
+			Ok(()) => startup,
+			Err(error) => error.wrap_err(format!("{startup:#}")),
 		}
 	}
 }
@@ -95,7 +119,7 @@ mod tests {
 	use std::{convert::Infallible, future::pending, net::SocketAddr};
 
 	use tokio::sync::oneshot;
-	use wind_core::{RouteDecision, RouteRequest, Startup};
+	use wind_core::{AbstractInbound, InboundStart, RouteDecision, RouteRequest, SessionDispatch, Startup};
 
 	use super::*;
 
@@ -105,6 +129,123 @@ mod tests {
 		async fn route(&self, _: RouteRequest<'_>) -> eyre::Result<RouteDecision<'_>> {
 			Ok(RouteDecision::reject("test router"))
 		}
+	}
+
+	struct FailingInbound(CancellationToken);
+
+	impl AbstractInbound for FailingInbound {
+		fn tag(&self) -> &str {
+			"test-listener"
+		}
+
+		async fn listen<D: SessionDispatch>(&self, start: InboundStart<D>) -> eyre::Result<()> {
+			start.ready();
+			self.0.cancelled().await;
+			eyre::bail!("listener failed after readiness")
+		}
+	}
+
+	struct TestPlugin {
+		listener: FailingInbound,
+		drain: oneshot::Receiver<()>,
+	}
+
+	impl Plugin<TestRouter, Infallible> for TestPlugin {
+		async fn build(self, app: &mut Startup<TestRouter, Infallible>) -> eyre::Result<()> {
+			app.set_router(TestRouter);
+			app.add_inbound_with(move |_, _| self.listener);
+			app.context().spawn(async move {
+				let _ = self.drain.await;
+			});
+			Ok(())
+		}
+	}
+
+	#[tokio::test]
+	async fn ready_listener_failure_survives_cancelled_wait_and_wind_drain() -> eyre::Result<()> {
+		let app = App::new();
+		let ctx = app.handle();
+		let caller = CancellationToken::new();
+		let fail = CancellationToken::new();
+		let (finish, drain) = oneshot::channel();
+		let plugin = TestPlugin {
+			listener: FailingInbound(fail.clone()),
+			drain,
+		};
+		let mut runtime = Runtime::launch(app, plugin, caller.clone(), "test").await?;
+		fail.cancel();
+		tokio::time::timeout(Duration::from_secs(5), ctx.cancelled()).await?;
+		tokio::select! {
+			biased;
+			result = runtime.wait() => return Err(eyre::eyre!("returned before drain: {result:?}")),
+			_ = std::future::ready(()) => {}
+		}
+		let _ = finish.send(());
+		let result = tokio::time::timeout(Duration::from_secs(5), runtime.wait()).await?;
+		let error = result.err().ok_or_else(|| eyre::eyre!("lost listener error"))?;
+		assert!(error.to_string().contains("test-listener"));
+		assert_eq!(error.root_cause().to_string(), "listener failed after readiness");
+		assert_eq!(ctx.task_count(), 0);
+		assert!(!caller.is_cancelled());
+		assert!(runtime.wait().await.is_err());
+		runtime.shutdown().await
+	}
+
+	#[tokio::test]
+	async fn shutdown_reports_an_error_even_when_a_signal_wins() -> eyre::Result<()> {
+		let ctx = AppHandle::new();
+		let mut runtime = Runtime::start(ctx.clone(), async move {
+			ctx.cancelled().await;
+			eyre::bail!("final flush failed")
+		});
+		let result = tokio::select! {
+			biased;
+			result = runtime.wait() => result,
+			_ = std::future::ready(()) => runtime.shutdown().await,
+		};
+		assert!(result.is_err_and(|error| error.to_string() == "final flush failed"));
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn task_panic_and_abort_preserve_join_errors() -> eyre::Result<()> {
+		let mut runtime = Runtime::start(AppHandle::new(), async {
+			std::panic::resume_unwind(Box::new("run task panicked"))
+		});
+		let result = runtime.wait().await;
+		assert!(result.is_err_and(|error| error.downcast_ref::<tokio::task::JoinError>().is_some_and(|e| e.is_panic())));
+		runtime.shutdown().await?;
+
+		let mut runtime = Runtime::start(AppHandle::new(), pending());
+		let task = runtime.run_task.as_ref().ok_or_else(|| eyre::eyre!("no run task"))?;
+		task.abort();
+		let result = runtime.shutdown().await;
+		assert!(result.is_err_and(|error| {
+			error
+				.downcast_ref::<tokio::task::JoinError>()
+				.is_some_and(|e| e.is_cancelled())
+		}));
+		Ok(())
+	}
+
+	#[tokio::test(start_paused = true)]
+	async fn interrupted_shutdown_keeps_its_deadline_and_aborts_on_timeout() -> eyre::Result<()> {
+		let (held, released) = oneshot::channel::<()>();
+		let mut runtime = Runtime::start(AppHandle::new(), async move {
+			let _held = held;
+			pending().await
+		});
+		let start = Instant::now();
+		assert!(
+			tokio::time::timeout(Duration::from_secs(1), runtime.shutdown())
+				.await
+				.is_err()
+		);
+		let result = runtime.shutdown().await;
+		assert!(result.is_err_and(|error| error.is::<tokio::time::error::Elapsed>()));
+		assert_eq!(start.elapsed(), SHUTDOWN_TIMEOUT);
+		assert!(tokio::time::timeout(Duration::from_secs(1), released).await?.is_err());
+		runtime.shutdown().await
 	}
 
 	struct BackgroundPlugin {
@@ -222,12 +363,34 @@ mod tests {
 		let (_sender, mut receiver) = tokio::sync::watch::channel(None::<SocketAddr>);
 		let result = runtime.bound_address(&mut receiver, "test").await;
 		assert!(result.is_err_and(|error| error.to_string() == "startup run failed"));
-		runtime.shutdown().await;
-		Ok(())
+		runtime.shutdown().await
 	}
 
 	#[tokio::test]
-	async fn dropping_pending_shutdown_aborts_the_run_task() -> eyre::Result<()> {
+	async fn cancelling_a_borrowed_shutdown_preserves_the_drain() -> eyre::Result<()> {
+		let ctx = AppHandle::new();
+		let token = ctx.clone();
+		let (finish, drain) = oneshot::channel();
+		let (done, drained) = oneshot::channel();
+		let mut runtime = Runtime::start(ctx.clone(), async move {
+			token.cancelled().await;
+			drain.await?;
+			let _ = done.send(());
+			Ok(())
+		});
+		tokio::select! {
+			biased;
+			_ = runtime.shutdown() => return Err(eyre::eyre!("shutdown skipped the drain")),
+			_ = std::future::ready(()) => {}
+		}
+		assert!(ctx.is_cancelled());
+		let _ = finish.send(());
+		tokio::time::timeout(Duration::from_secs(5), drained).await??;
+		runtime.wait().await
+	}
+
+	#[tokio::test]
+	async fn dropping_owned_shutdown_aborts_the_run_task() -> eyre::Result<()> {
 		let (started, running) = oneshot::channel();
 		let (held, released) = oneshot::channel::<()>();
 		let mut runtime = Runtime::start(AppHandle::new(), async move {
@@ -236,7 +399,7 @@ mod tests {
 			pending().await
 		});
 		tokio::time::timeout(Duration::from_secs(5), running).await??;
-		let mut shutdown = Box::pin(runtime.shutdown());
+		let mut shutdown = Box::pin(async move { runtime.shutdown().await });
 		tokio::select! {
 			biased;
 			_ = &mut shutdown => return Err(eyre::eyre!("shutdown completed while the run task was pending")),
@@ -260,7 +423,6 @@ mod tests {
 		cancel.cancel();
 		let result = tokio::time::timeout(Duration::from_secs(5), runtime.bound_address(&mut receiver, "test")).await?;
 		assert!(result.is_err());
-		runtime.shutdown().await;
-		Ok(())
+		runtime.shutdown().await
 	}
 }

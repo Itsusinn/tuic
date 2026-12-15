@@ -4,9 +4,10 @@
 
 | Flow | Transitions and ownership | Implementation |
 | --- | --- | --- |
-| Startup and rollback | A `TaskScope` owns the internal cancellation token and tracks tasks created during plugin construction. A successful build consumes the scope and starts one `Runtime`. A failed build drains its tasks and preserves the caller's token. | [Shared runtime](crates/runtime.rs) |
+| Startup and rollback | `Runtime` starts Wind's `App::run_until_with_ready` and waits for listener readiness. Wind owns plugin setup and drains tasks on failure. Failed startup preserves the caller's token. | [Shared runtime](crates/runtime.rs) |
 | Listener readiness | The client waits for the SOCKS5 address. The server waits for the TUIC address, then for the REST bind result if management is enabled. A bind failure, closed channel, task exit, or cancellation ends startup. Only successful readiness returns a guard. | [Client](crates/tuic-client/src/lib.rs), [server](crates/tuic-server/src/lib.rs), [REST bind result](crates/tuic-server/src/restful.rs) |
-| Shutdown | The guard cancels the caller's token. The runtime cancels its internal token, closes the task tracker, and waits for the run task and background tasks within one ten-second budget. A completed handle is consumed once. Dropping the guard or interrupting shutdown aborts an outstanding run task. | [Runtime and cancellation tests](crates/runtime.rs) |
+| Supervision | Each CLI waits for a shutdown signal or `guard.wait()`. Wind cancels its internal token before draining tasks and flushing traffic. The CLI waits for the final result and exits with an error if the application or its task fails. | [Client CLI](crates/tuic-client/src/main.rs), [server CLI](crates/tuic-server/src/main.rs) |
+| Shutdown | `shutdown_result()` cancels the caller's token and Wind's handle. A cancelled wait or shutdown can resume on the same guard without resetting the ten-second shutdown deadline. Completion or timeout consumes the task once. Timeout and guard drop abort any outstanding task. The consuming `shutdown()` logs errors. | [Runtime and cancellation tests](crates/runtime.rs) |
 
 ## Client relay
 

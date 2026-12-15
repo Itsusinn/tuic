@@ -33,10 +33,25 @@ pub struct ClientGuard {
 }
 
 impl ClientGuard {
-	/// Cancel the client and wait (bounded) for it to drain.
-	pub async fn shutdown(mut self) {
+	/// Wait for the client to exit without requesting shutdown. Safe to use in
+	/// `tokio::select!`. The result can be observed once, after which another wait fails.
+	pub async fn wait(&mut self) -> eyre::Result<()> {
+		self.runtime.wait().await
+	}
+
+	/// Cancel the client and return its run result, or success if already observed.
+	/// Cancelling this future leaves the drain running. Resume with either method
+	/// within the original ten-second shutdown budget.
+	pub async fn shutdown_result(&mut self) -> eyre::Result<()> {
 		self.cancel.cancel();
-		self.runtime.shutdown().await;
+		self.runtime.shutdown().await
+	}
+
+	/// Cancel the client and log any drain error. Use [`Self::shutdown_result`] to handle it.
+	pub async fn shutdown(mut self) {
+		if let Err(error) = self.shutdown_result().await {
+			tracing::error!("TUIC client shutdown failed: {error:#}");
+		}
 	}
 }
 
@@ -78,9 +93,6 @@ pub async fn run_with_cancel(cfg: Config, cancel: CancellationToken) -> eyre::Re
 			cancel,
 			runtime,
 		}),
-		Err(error) => {
-			runtime.shutdown().await;
-			Err(error)
-		}
+		Err(error) => Err(runtime.rollback(error).await),
 	}
 }
