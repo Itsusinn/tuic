@@ -1,0 +1,14 @@
+[package]
+name = "opentelemetry-proto"
+version = "0.31.0+tuic.1"
+edition = "2024"
+publish = false
+
+# Forward the features requested by foundations 5.12 on the Quiche path.
+[features]
+default = ["upstream/default"]
+gen-tonic-messages = ["upstream/gen-tonic-messages"]
+trace = ["upstream/trace"]
+
+[dependencies]
+upstream = { package = "opentelemetry-proto", version = "0.33.1", default-features = false }

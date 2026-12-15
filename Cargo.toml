@@ -30,6 +30,11 @@ quinn = { package = "wind-quinn", version = "=0.1.0-0ebaf7e.2", default-features
 quinn-proto = { package = "wind-quinn-proto", version = "=0.1.0-0ebaf7e.2", default-features = false }
 quinn-congestions = { version = "=0.2.0", default-features = false }
 
+[patch.crates-io]
+# Remove when foundations allows an opentelemetry-proto release that requires
+# opentelemetry_sdk >= 0.32.1 (GHSA-w9wp-h8wv-79jx).
+opentelemetry-proto = { path = "patches/opentelemetry-proto" }
+
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
