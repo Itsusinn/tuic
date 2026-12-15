@@ -121,7 +121,6 @@ struct ConfigFile {
 	/// failure.  Defaults to `true` (matching v1.8.11 `startup_mode =
 	/// "lazy"`).
 	#[educe(Default = true)]
-	#[serde(default = "default_lazy")]
 	pub lazy: bool,
 
 	pub tls: TlsConfig,
@@ -285,133 +284,84 @@ pub enum BackendMode {
 	Quiche,
 }
 
-impl From<ConfigFile> for Config {
-	fn from(file: ConfigFile) -> Self {
-		Self {
-			sniffer: file.sniffer,
-			local: file.local,
-			log_level: file.log_level,
-			relay: Relay {
-				server: file.server,
-				uuid: file.uuid,
-				password: file.password,
-				ip: file.ip,
-				ipstack_prefer: file.ipstack_prefer,
-				prefer_post_quantum: file.security.prefer_post_quantum,
-				ech_config_list: file.tls.ech_config_list,
-				certificates: file.tls.certificates,
-				udp_relay_mode: file.udp_relay_mode,
-				congestion_control: file.backend.quinn.congestion_control.controller,
-				backend_mode: file.backend.mode,
-				quiche: file.backend.quiche,
-				alpn: file.tls.alpn,
-				zero_rtt_handshake: file.zero_rtt_handshake,
-				early_auth: file.experimental.early_auth,
-				handshake_buffer: file.experimental.handshake_buffer,
-				fast_handshake_recovery: file.experimental.fast_handshake_recovery,
-
-				disable_heartbeat: file.experimental.disable_heartbeat,
-				max_idle_time: file.experimental.max_idle_time,
-				idle_padding: file.experimental.idle_padding,
-				idle_padding_threshold: file.experimental.idle_padding_threshold,
-				disable_sni: file.tls.disable_sni,
-				sni: file.tls.sni,
-				timeout: file.timeout,
-				heartbeat: file.heartbeat,
-				disable_native_certs: file.tls.disable_native_certs,
-				send_window: file.backend.quinn.send_window,
-				receive_window: file.backend.quinn.receive_window,
-				initial_mtu: file.backend.quinn.initial_mtu,
-				min_mtu: file.backend.quinn.min_mtu,
-				gso: file.backend.quinn.gso,
-				pmtu: file.backend.quinn.pmtu,
-				gc_interval: file.gc_interval,
-				gc_lifetime: file.gc_lifetime,
-				skip_cert_verify: file.tls.skip_cert_verify,
-				proxy: file.proxy,
-				reconnect: file.reconnect,
-				reconnect_initial_backoff: file.reconnect_initial_backoff,
-				reconnect_max_backoff: file.reconnect_max_backoff,
-				lazy: file.lazy,
-			},
-		}
-	}
-}
-
-impl From<Config> for ConfigFile {
-	fn from(config: Config) -> Self {
-		let relay = config.relay;
-		Self {
-			sniffer: config.sniffer,
-			local: config.local,
-			log_level: config.log_level,
-			server: relay.server,
-			uuid: relay.uuid,
-			password: relay.password,
-			ip: relay.ip,
-			ipstack_prefer: relay.ipstack_prefer,
-			udp_relay_mode: relay.udp_relay_mode,
-			zero_rtt_handshake: relay.zero_rtt_handshake,
-			experimental: ExperimentalConfig {
-				early_auth: relay.early_auth,
-				disable_heartbeat: relay.disable_heartbeat,
-				max_idle_time: relay.max_idle_time,
-				idle_padding: relay.idle_padding,
-				idle_padding_threshold: relay.idle_padding_threshold,
-				handshake_buffer: relay.handshake_buffer,
-				fast_handshake_recovery: relay.fast_handshake_recovery,
-			},
-			timeout: relay.timeout,
-			heartbeat: relay.heartbeat,
-			gc_interval: relay.gc_interval,
-			gc_lifetime: relay.gc_lifetime,
-			proxy: relay.proxy,
-			reconnect: relay.reconnect,
-			reconnect_initial_backoff: relay.reconnect_initial_backoff,
-			reconnect_max_backoff: relay.reconnect_max_backoff,
-			lazy: relay.lazy,
-			security: SecurityConfig {
-				prefer_post_quantum: relay.prefer_post_quantum,
-			},
-			tls: TlsConfig {
-				ech_config_list: relay.ech_config_list,
-				certificates: relay.certificates,
-				alpn: relay.alpn,
-				disable_sni: relay.disable_sni,
-				sni: relay.sni,
-				disable_native_certs: relay.disable_native_certs,
-				skip_cert_verify: relay.skip_cert_verify,
-			},
-			backend: BackendConfig {
-				mode: relay.backend_mode,
-				quinn: QuinnConfig {
-					congestion_control: CongestionControlConfig {
-						controller: relay.congestion_control,
+// List each shared field once. Both directions use exhaustive struct literals,
+// so adding a field to either layout requires updating the same mapping.
+macro_rules! relay_layout {
+	(top: [$($top:ident),*], tls: [$($tls:ident),*], experimental: [$($exp:ident),*], quinn: [$($quinn:ident),*]) => {
+		impl From<ConfigFile> for Config {
+			fn from(file: ConfigFile) -> Self {
+				Self {
+					sniffer: file.sniffer,
+					local: file.local,
+					log_level: file.log_level,
+					relay: Relay {
+						$($top: file.$top,)*
+						$($tls: file.tls.$tls,)*
+						$($exp: file.experimental.$exp,)*
+						$($quinn: file.backend.quinn.$quinn,)*
+						prefer_post_quantum: file.security.prefer_post_quantum,
+						congestion_control: file.backend.quinn.congestion_control.controller,
+						backend_mode: file.backend.mode,
+						quiche: file.backend.quiche,
 					},
-					send_window: relay.send_window,
-					receive_window: relay.receive_window,
-					initial_mtu: relay.initial_mtu,
-					min_mtu: relay.min_mtu,
-					gso: relay.gso,
-					pmtu: relay.pmtu,
-				},
-				quiche: relay.quiche,
-			},
+				}
+			}
 		}
-	}
+
+		impl From<Config> for ConfigFile {
+			fn from(config: Config) -> Self {
+				let relay = config.relay;
+				Self {
+					sniffer: config.sniffer,
+					local: config.local,
+					log_level: config.log_level,
+					$($top: relay.$top,)*
+					tls: TlsConfig { $($tls: relay.$tls,)* },
+					experimental: ExperimentalConfig { $($exp: relay.$exp,)* },
+					security: SecurityConfig { prefer_post_quantum: relay.prefer_post_quantum },
+					backend: BackendConfig {
+						mode: relay.backend_mode,
+						quinn: QuinnConfig {
+							congestion_control: CongestionControlConfig { controller: relay.congestion_control },
+							$($quinn: relay.$quinn,)*
+						},
+						quiche: relay.quiche,
+					},
+				}
+			}
+		}
+	};
 }
 
-#[derive(Debug, Clone, serde::Serialize, Educe)]
-#[educe(Default)]
+relay_layout! {
+	top: [server, uuid, password, ip, ipstack_prefer, udp_relay_mode, zero_rtt_handshake,
+		timeout, heartbeat, gc_interval, gc_lifetime, proxy, reconnect, reconnect_initial_backoff,
+		reconnect_max_backoff, lazy],
+	tls: [ech_config_list, certificates, alpn, disable_sni, sni, disable_native_certs, skip_cert_verify],
+	experimental: [early_auth, handshake_buffer, fast_handshake_recovery, disable_heartbeat,
+		max_idle_time, idle_padding, idle_padding_threshold],
+	quinn: [send_window, receive_window, initial_mtu, min_mtu, gso, pmtu]
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(into = "ConfigFile")]
 pub struct Config {
 	pub sniffer: wind_core::sniff::TlsSnifferConfig,
 	pub relay: Relay,
-
 	pub local: Local,
-
-	#[educe(Default = "info")]
 	pub log_level: String,
+}
+
+impl Default for Config {
+	fn default() -> Self {
+		ConfigFile::default().into()
+	}
+}
+
+impl Default for Relay {
+	fn default() -> Self {
+		Config::default().relay
+	}
 }
 
 fn migrate_sections(values: &mut figment::value::Dict) -> eyre::Result<()> {
@@ -469,13 +419,12 @@ fn migrate_sections(values: &mut figment::value::Dict) -> eyre::Result<()> {
 	Ok(())
 }
 
-impl<'de> Deserialize<'de> for Config {
-	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-		let mut values = figment::value::Dict::deserialize(deserializer)?;
-		migrate_relay(&mut values).map_err(D::Error::custom)?;
-		migrate_sections(&mut values).map_err(D::Error::custom)?;
+impl ConfigFile {
+	fn from_input(mut values: figment::value::Dict) -> eyre::Result<Self> {
+		migrate_relay(&mut values)?;
+		migrate_sections(&mut values)?;
 		let source = Figment::from(Serialized::defaults(values));
-		let mut file: ConfigFile = source.extract().map_err(D::Error::custom)?;
+		let mut file: ConfigFile = source.extract()?;
 		// Check presence after legacy migration: explicit 30s, 0s and false
 		// must take precedence even when they match a normal default.
 		if file.experimental.disable_heartbeat {
@@ -496,57 +445,54 @@ impl<'de> Deserialize<'de> for Config {
 				}
 			}
 		}
-		let config = Config::from(file);
+		Ok(file)
+	}
+}
+
+fn deserialize_input<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Config, D::Error> {
+	let values = figment::value::Dict::deserialize(deserializer)?;
+	Ok(ConfigFile::from_input(values).map_err(D::Error::custom)?.into())
+}
+
+impl<'de> Deserialize<'de> for Config {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let config = deserialize_input(deserializer)?;
 		config.validate().map_err(D::Error::custom)?;
 		Ok(config)
 	}
 }
 
-#[derive(Debug, Deserialize, serde::Serialize, Educe)]
-#[educe(Default)]
+impl<'de> Deserialize<'de> for RuntimeConfig {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		deserialize_input(deserializer)?.into_runtime().map_err(D::Error::custom)
+	}
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, Clone)]
 #[serde(deny_unknown_fields, default)]
-#[derive(Clone)]
 pub struct Relay {
 	/// Prefer hybrid post-quantum key exchange for this relay only.
-	#[educe(Default = PREFER_POST_QUANTUM_DEFAULT)]
 	#[serde(rename = "prefer-post-quantum", alias = "prefer_post_quantum")]
 	pub prefer_post_quantum: bool,
 	/// Path to a binary ECHConfigList.
 	pub ech_config_list: Option<PathBuf>,
 	#[serde(deserialize_with = "deserialize_server", serialize_with = "serialize_server")]
 	pub server: (String, u16),
-
-	#[educe(Default(expression = Uuid::nil()))]
 	pub uuid: Uuid,
 
 	#[serde(deserialize_with = "deserialize_password", serialize_with = "serialize_password")]
-	#[educe(Default(expression = Arc::from([])))]
 	pub password: Arc<[u8]>,
-
-	#[educe(Default = None)]
 	pub ip: Option<IpAddr>,
-
-	#[educe(Default(expression = StackPrefer::V4first))]
 	pub ipstack_prefer: StackPrefer,
-
-	#[educe(Default(expression = Vec::new()))]
 	pub certificates: Vec<PathBuf>,
-
-	#[educe(Default(expression = UdpRelayMode::Native))]
 	pub udp_relay_mode: UdpRelayMode,
-
-	#[educe(Default(expression = CongestionControl::Bbr))]
 	pub congestion_control: CongestionControl,
 
-	#[educe(Default(expression = Vec::new()))]
 	#[serde(deserialize_with = "deserialize_alpn", serialize_with = "serialize_alpn")]
 	pub alpn: Vec<Vec<u8>>,
-
-	#[educe(Default = false)]
 	pub zero_rtt_handshake: bool,
 
 	/// Allow replayable early authentication and TCP/UDP data before Finished.
-	#[educe(Default = false)]
 	pub early_auth: bool,
 	/// Override the Quinn's bounded queue for packets arriving before their keys.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -556,83 +502,50 @@ pub struct Relay {
 	pub fast_handshake_recovery: Option<bool>,
 
 	/// Suppress periodic TUIC heartbeat traffic without disabling incoming streams.
-	#[educe(Default = false)]
 	pub disable_heartbeat: bool,
 
 	/// Quinn idle timeout. Zero disables the local limit. Both peers must
 	/// opt out to retain a connection indefinitely.
-	#[educe(Default(expression = Duration::from_secs(30)))]
 	#[serde(with = "humantime_serde")]
 	pub max_idle_time: Duration,
 
 	/// Pad the first Quinn application datagram after silence to 1200 bytes.
-	#[educe(Default = false)]
 	pub idle_padding: bool,
 
-	#[educe(Default(expression = Duration::from_secs(30)))]
 	#[serde(with = "humantime_serde")]
 	pub idle_padding_threshold: Duration,
-
-	#[educe(Default = false)]
 	pub disable_sni: bool,
-
-	#[educe(Default = None)]
 	pub sni: Option<String>,
 
-	#[educe(Default(expression = Duration::from_secs(8)))]
 	#[serde(with = "humantime_serde")]
 	pub timeout: Duration,
 
-	#[educe(Default(expression = Duration::from_secs(3)))]
 	#[serde(with = "humantime_serde")]
 	pub heartbeat: Duration,
-
-	#[educe(Default = false)]
 	pub disable_native_certs: bool,
-
-	#[educe(Default = 16777216)]
 	pub send_window: u64,
-
-	#[educe(Default = 8388608)]
 	pub receive_window: u32,
-
-	#[educe(Default = 1200)]
 	pub initial_mtu: u16,
-
-	#[educe(Default = 1200)]
 	pub min_mtu: u16,
-
-	#[educe(Default = true)]
 	pub gso: bool,
-
-	#[educe(Default = true)]
 	pub pmtu: bool,
 
-	#[educe(Default(expression = Duration::from_secs(3)))]
 	#[serde(with = "humantime_serde")]
 	pub gc_interval: Duration,
 
-	#[educe(Default(expression = Duration::from_secs(15)))]
 	#[serde(with = "humantime_serde")]
 	pub gc_lifetime: Duration,
-
-	#[educe(Default = false)]
 	pub skip_cert_verify: bool,
-
-	#[educe(Default = None)]
 	pub proxy: Option<ProxyConfig>,
 
 	/// Automatically reconnect to the relay after the connection drops.
-	#[educe(Default = true)]
 	pub reconnect: bool,
 
 	/// Delay before the first reconnect attempt; doubled after each failure.
-	#[educe(Default(expression = Duration::from_millis(500)))]
 	#[serde(with = "humantime_serde")]
 	pub reconnect_initial_backoff: Duration,
 
 	/// Upper bound on the reconnect backoff delay.
-	#[educe(Default(expression = Duration::from_secs(30)))]
 	#[serde(with = "humantime_serde")]
 	pub reconnect_max_backoff: Duration,
 
@@ -641,12 +554,9 @@ pub struct Relay {
 	/// established immediately at startup and the process exits on
 	/// failure.  Defaults to `true` (matching v1.8.11 `startup_mode =
 	/// "lazy"`).
-	#[educe(Default = true)]
-	#[serde(default = "default_lazy")]
 	pub lazy: bool,
 
 	/// Selected QUIC backend. Mirrors `backend.mode`.
-	#[educe(Default(expression = BackendMode::Quinn))]
 	pub backend_mode: BackendMode,
 
 	/// Transport tuning for the quiche backend. Mirrors `backend.quiche`.
@@ -728,64 +638,143 @@ fn default_udp_timeout() -> Duration {
 	Duration::from_secs(60)
 }
 
-fn default_lazy() -> bool {
-	true
+/// Only a checked relay can enter the eager or deferred dial path.
+#[derive(Clone)]
+pub(crate) enum ValidatedRelay {
+	Quinn(Relay),
+	#[cfg(not(target_arch = "loongarch64"))]
+	Quiche(Relay),
 }
 
-pub(crate) struct LocalCredentials<'a> {
-	pub username: &'a [u8],
-	pub password: &'a [u8],
+impl ValidatedRelay {
+	pub fn settings(&self) -> &Relay {
+		match self {
+			Self::Quinn(relay) => relay,
+			#[cfg(not(target_arch = "loongarch64"))]
+			Self::Quiche(relay) => relay,
+		}
+	}
 }
 
-impl Config {
-	/// Return the complete SOCKS credential pair, if configured, after validating startup options.
-	pub(crate) fn validate(&self) -> eyre::Result<Option<LocalCredentials<'_>>> {
-		if self.relay.early_auth && (!self.relay.zero_rtt_handshake || self.relay.backend_mode != BackendMode::Quinn) {
+// The public Quinn builder forces Quinn and has its own historical diagnostics.
+pub(crate) enum RelayEntry {
+	Config,
+	QuinnOutbound,
+}
+
+impl Relay {
+	pub(crate) fn validate(&self, entry: RelayEntry) -> eyre::Result<()> {
+		let explicit_quinn = matches!(entry, RelayEntry::QuinnOutbound);
+		let quinn = explicit_quinn || self.backend_mode == BackendMode::Quinn;
+		let resumed_quinn = quinn && self.zero_rtt_handshake;
+		if self.early_auth && !resumed_quinn {
+			if explicit_quinn {
+				bail!("early_auth requires zero_rtt_handshake = true");
+			}
 			bail!("early_auth requires the quinn backend and zero_rtt_handshake = true");
 		}
-		if (self.relay.handshake_buffer == Some(true) || self.relay.fast_handshake_recovery == Some(true))
-			&& (!self.relay.zero_rtt_handshake || self.relay.backend_mode != BackendMode::Quinn)
-		{
+		if (self.handshake_buffer == Some(true) || self.fast_handshake_recovery == Some(true)) && !resumed_quinn {
 			bail!("handshake_buffer and fast_handshake_recovery require the quinn backend and zero_rtt_handshake = true");
 		}
-		if self.relay.idle_padding && self.relay.backend_mode != BackendMode::Quinn {
+		if self.idle_padding && !quinn {
 			bail!("idle_padding requires the quinn backend");
 		}
-		if self.relay.idle_padding && self.relay.idle_padding_threshold.is_zero() {
+		if self.idle_padding && self.idle_padding_threshold.is_zero() {
+			if explicit_quinn {
+				bail!("idle_padding requires a positive idle_padding_threshold");
+			}
 			bail!("idle_padding_threshold must be positive");
 		}
-		if !self.relay.max_idle_time.is_zero() && self.relay.max_idle_time.as_millis() == 0 {
+		if !self.max_idle_time.is_zero() && self.max_idle_time.as_millis() == 0 {
 			bail!("max_idle_time must be zero or at least 1ms");
 		}
-		if self.relay.heartbeat.is_zero() {
+		if self.heartbeat.is_zero() {
 			bail!("heartbeat must be positive, use disable_heartbeat to disable keepalives");
 		}
-		if self.relay.ech_config_list.is_some() && self.relay.disable_sni {
-			eyre::bail!("tls.ech_config_list cannot be combined with tls.disable_sni");
+		if self.ech_config_list.is_some() && self.disable_sni {
+			return Err(crate::tls::TlsConfigError::EchWithoutSni.into());
 		}
-		let credentials = match (self.local.username.as_deref(), self.local.password.as_deref()) {
-			(None, None) => None,
-			(Some(username), Some(password)) => Some(LocalCredentials { username, password }),
-			_ => eyre::bail!("local.username and local.password must be configured together"),
-		};
-		if self.relay.backend_mode == BackendMode::Quiche
-			&& (self.relay.disable_sni || self.relay.disable_native_certs || !self.relay.certificates.is_empty())
-		{
+		if !quinn && (self.disable_sni || self.disable_native_certs || !self.certificates.is_empty()) {
 			eyre::bail!(
 				"quiche does not support tls.disable_sni, tls.disable_native_certs or tls.certificates; use the quinn backend"
 			);
 		}
-		Ok(credentials)
+
+		Ok(())
+	}
+
+	fn select_backend(self) -> eyre::Result<ValidatedRelay> {
+		match self.backend_mode {
+			BackendMode::Quinn => Ok(ValidatedRelay::Quinn(self)),
+			#[cfg(not(target_arch = "loongarch64"))]
+			BackendMode::Quiche => Ok(ValidatedRelay::Quiche(self)),
+			#[cfg(target_arch = "loongarch64")]
+			BackendMode::Quiche => bail!("Quiche is unavailable on LoongArch64; set backend.mode to \"quinn\""),
+		}
+	}
+}
+
+/// Opaque startup input for the binary. Public Config values always pass
+/// through the same validation when supplied to run or the plugin.
+#[doc(hidden)]
+pub struct RuntimeConfig {
+	log_level: String,
+	pub(crate) sniffer: wind_core::sniff::TlsSnifferConfig,
+	pub(crate) local: Local,
+	pub(crate) credentials: Option<(String, String)>,
+	pub(crate) relay: ValidatedRelay,
+}
+
+impl RuntimeConfig {
+	pub fn log_level(&self) -> &str {
+		&self.log_level
 	}
 
 	pub fn parse(cli: Cli, env_state: EnvState) -> eyre::Result<Self> {
-		let path = cli.config.ok_or(ConfigError::NoConfig)?;
+		cli.read(env_state)
+	}
+}
+
+impl Config {
+	fn validate(&self) -> eyre::Result<Option<(&[u8], &[u8])>> {
+		self.relay.validate(RelayEntry::Config)?;
+		match (self.local.username.as_deref(), self.local.password.as_deref()) {
+			(None, None) => Ok(None),
+			(Some(username), Some(password)) => Ok(Some((username, password))),
+			_ => bail!("local.username and local.password must be configured together"),
+		}
+	}
+
+	pub(crate) fn into_runtime(self) -> eyre::Result<RuntimeConfig> {
+		let credentials = self.validate()?.map(|(user, pass)| {
+			(
+				String::from_utf8_lossy(user).into_owned(),
+				String::from_utf8_lossy(pass).into_owned(),
+			)
+		});
+		Ok(RuntimeConfig {
+			log_level: self.log_level,
+			sniffer: self.sniffer,
+			local: self.local,
+			credentials,
+			relay: self.relay.select_backend()?,
+		})
+	}
+
+	pub fn parse(cli: Cli, env_state: EnvState) -> eyre::Result<Self> {
+		cli.read(env_state)
+	}
+}
+
+impl Cli {
+	fn read<T: serde::de::DeserializeOwned>(self, env_state: EnvState) -> eyre::Result<T> {
+		let path = self.config.ok_or(ConfigError::NoConfig)?;
 
 		if !path.exists() {
 			bail!(ConfigError::ConfigNotFound(path));
 		}
 
-		let figmet = Figment::new();
+		let figment = Figment::new();
 
 		// Priority: TUIC_CONFIG_FORMAT > file extension
 		let format = if let Some(ref env_format) = env_state.tuic_config_format {
@@ -810,15 +799,13 @@ impl Config {
 			}
 		};
 
-		let figmet = match format {
-			ConfigFormat::Json => figmet.merge(Json5::file(&path)),
-			ConfigFormat::Toml => figmet.merge(Toml::file(&path)),
-			ConfigFormat::Yaml => figmet.merge(Yaml::file(&path)),
+		let figment = match format {
+			ConfigFormat::Json => figment.merge(Json5::file(&path)),
+			ConfigFormat::Toml => figment.merge(Toml::file(&path)),
+			ConfigFormat::Yaml => figment.merge(Yaml::file(&path)),
 		};
 
-		let config: Config = figmet.extract().map_err(ConfigError::Figment)?;
-
-		Ok(config)
+		Ok(figment.extract().map_err(ConfigError::Figment)?)
 	}
 }
 
@@ -1059,6 +1046,59 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn file_and_runtime_defaults_and_credentials_agree() -> eyre::Result<()> {
+		let defaults = toml::to_string(&Config::default())?;
+		assert_eq!(toml::to_string(&toml::from_str::<Config>("")?)?, defaults);
+		assert_eq!(
+			toml::to_string(&toml::from_str::<Relay>("")?)?,
+			toml::to_string(&Relay::default())?
+		);
+		for (ext, input) in [
+			(".toml", "[relay]\nlazy = false\n[local]\nusername = 'u'\npassword = 'p'"),
+			(".json5", "{relay:{lazy:false},local:{username:'u',password:'p'}}"),
+			(".yaml", "relay:\n  lazy: false\nlocal:\n  username: u\n  password: p"),
+		] {
+			let dir = tempfile::tempdir()?;
+			let path = dir.path().join(format!("config{ext}"));
+			std::fs::write(&path, input)?;
+			let cli = || Cli {
+				config: Some(path.clone()),
+			};
+			let runtime = RuntimeConfig::parse(cli(), EnvState::default())?;
+			assert_eq!(runtime.credentials, Some(("u".into(), "p".into())));
+			assert!(!runtime.relay.settings().lazy);
+			let config = Config::parse(cli(), EnvState::default())?;
+			let text = toml::to_string(&config)?;
+			let parsed: Config = toml::from_str(&text)?;
+			assert_eq!(toml::to_string(&parsed)?, text);
+			assert_eq!(runtime.credentials, parsed.into_runtime()?.credentials);
+		}
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn mutated_lazy_config_fails_before_traffic() -> eyre::Result<()> {
+		let mut cfg = test_parse_config("{backend:{mode:'quiche'}}", ".json5")?;
+		cfg.local.server = "127.0.0.1:0".parse()?;
+		cfg.relay.disable_native_certs = true;
+		let error = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted unsupported Quiche TLS options"))?;
+		assert!(error.to_string().contains("quiche does not support"), "{error:#}");
+
+		let mut cfg = Config::default();
+		cfg.local.server = "127.0.0.1:0".parse()?;
+		cfg.relay.handshake_buffer = Some(true);
+		let error = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted handshake_buffer without 0-RTT"))?;
+		assert!(error.to_string().contains("zero_rtt_handshake"), "{error:#}");
+		Ok(())
+	}
 
 	#[test]
 	fn heartbeat_disabled_idle_defaults() -> eyre::Result<()> {

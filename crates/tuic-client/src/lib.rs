@@ -76,14 +76,25 @@ pub async fn run(cfg: Config) -> eyre::Result<ClientGuard> {
 /// a caller can bind to `127.0.0.1:0` and read the OS-assigned port without a
 /// bind/unbind race.
 pub async fn run_with_cancel(cfg: Config, cancel: CancellationToken) -> eyre::Result<ClientGuard> {
+	start(cfg.into_runtime()?, cancel).await
+}
+
+impl config::RuntimeConfig {
+	pub async fn run(self) -> eyre::Result<ClientGuard> {
+		start(self, CancellationToken::new()).await
+	}
+}
+
+async fn start(cfg: config::RuntimeConfig, cancel: CancellationToken) -> eyre::Result<ClientGuard> {
 	let (addr_tx, mut addr_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
 	// The app deadline includes eager setup. Leave room for the full
 	// configured handshake timeout in addition to Wind's listener startup.
 	let mut app = App::new();
-	if !cfg.relay.lazy {
-		app = app.set_startup_timeout(std::time::Duration::from_secs(30).saturating_add(cfg.relay.timeout));
+	let relay = cfg.relay.settings();
+	if !relay.lazy {
+		app = app.set_startup_timeout(std::time::Duration::from_secs(30).saturating_add(relay.timeout));
 	}
-	let plugin = TuicClientPlugin::new(cfg).with_bound_addr(addr_tx);
+	let plugin = TuicClientPlugin::from_runtime(Ok(cfg)).with_bound_addr(addr_tx);
 	let mut runtime = Runtime::launch(app, plugin, cancel.clone(), "client").await?;
 	let startup = runtime.bound_address(&mut addr_rx, "client SOCKS5 inbound").await;
 

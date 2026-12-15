@@ -17,7 +17,7 @@ use wind_tuic::{
 
 use crate::{
 	Config,
-	config::{CertificateSource, GeoDataConfig},
+	config::{CertificateSource, GeoDataConfig, RuntimeBackend, RuntimeConfig, StartupConfig},
 	connection_limit::PerUserConnectionLimit,
 	restful::{self, ConnectionTracker},
 	wind_adapter::{self, ServerInbound, ServerOutbound, ServerResolver, TuicRouter, load_cert_from_files},
@@ -25,13 +25,17 @@ use crate::{
 
 /// Wind framework plugin that wires a TUIC server's full runtime.
 pub struct TuicServerPlugin {
-	cfg: Config,
+	cfg: StartupConfig,
 	bound_addr: Option<watch::Sender<Option<SocketAddr>>>,
 	restful_bound_addr: Option<restful::RestfulAddrTx>,
 }
 
 impl TuicServerPlugin {
 	pub fn new(cfg: Config) -> Self {
+		Self::from_startup(StartupConfig::from_public(cfg))
+	}
+
+	pub(crate) fn from_startup(cfg: StartupConfig) -> Self {
 		Self {
 			cfg,
 			bound_addr: None,
@@ -84,12 +88,7 @@ type Handler = crate::destination_guard::GuardedOutbound<ServerResolver, ServerO
 
 impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 	async fn build(self, app: &mut Startup<TuicRouter, Handler>) -> eyre::Result<()> {
-		let mut cfg = self.cfg;
-		if cfg.tls.ech.is_some() && cfg.backend.mode != crate::config::BackendMode::Quiche {
-			eyre::bail!("tls.ech currently requires the quiche backend; rustls has no server ECH support");
-		}
-		cfg.validate_early_auth()?;
-		cfg.validate_outbound_rules()?;
+		let RuntimeConfig { mut cfg, backend, rules } = self.cfg.into_runtime().await?;
 
 		// DNS resolver
 		let default_ip_mode = cfg.outbound.default.ip_mode.unwrap_or(StackPrefer::V4first);
@@ -109,7 +108,7 @@ impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 		let geodata = load_geodata_blocking(cfg.geodata.clone(), cfg.data_dir.clone()).await?;
 
 		// Router
-		let router = wind_adapter::TuicRouter::new(&cfg, resolver.clone(), geodata.clone())?;
+		let router = TuicRouter::from_rules(&cfg.security, rules, resolver.clone(), geodata.clone())?;
 		let sniffer = std::mem::take(&mut cfg.sniffer).build_with_geodata(geodata.clone())?;
 		app.set_router(router);
 		app.set_tls_sniffer(sniffer);
@@ -160,8 +159,8 @@ impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 		let bound_addr = self.bound_addr;
 
 		// Inbound factory
-		match cfg.backend.mode {
-			crate::config::BackendMode::Quinn => {
+		match backend {
+			RuntimeBackend::Quinn(source) => {
 				let quinn = cfg.backend.quinn.clone();
 				let hostname = cfg.tls.hostname.clone();
 				let cert_path = cfg.tls.certificate.clone();
@@ -172,7 +171,7 @@ impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 				let masquerade_enabled = cfg.masquerade.enabled;
 				let masquerade_upstream = cfg.masquerade.upstream.clone();
 
-				let tls_provider = match cfg.tls.certificate_source() {
+				let tls_provider = match source {
 					CertificateSource::Acme => {
 						let (resolver, _cert_rx) = wind_acme::start_acme_with_cert(
 							app.context().child_token(),
@@ -246,10 +245,8 @@ impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 					)
 				});
 			}
-			#[cfg(target_arch = "loongarch64")]
-			crate::config::BackendMode::Quiche => eyre::bail!("Quiche is unavailable on LoongArch64; set backend.mode to \"quinn\""),
 			#[cfg(not(target_arch = "loongarch64"))]
-			crate::config::BackendMode::Quiche => {
+			RuntimeBackend::Quiche(source) => {
 				use wind_tuic::quiche::TuicheInbound;
 
 				use crate::quiche_tls::StagedQuicheTls;
@@ -258,7 +255,7 @@ impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 				let masquerade_enabled = cfg.masquerade.enabled;
 				let masquerade_upstream = cfg.masquerade.upstream.clone();
 
-				let staged = StagedQuicheTls::prepare(&cfg.tls).await?;
+				let staged = StagedQuicheTls::prepare(&cfg.tls, source).await?;
 				let (quiche_cert_path_s, quiche_key_path_s, cert_store) = staged.activate(&app.context());
 
 				app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {

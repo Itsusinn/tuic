@@ -27,7 +27,7 @@ use wind_tuic::quinn::outbound::{
 };
 
 use crate::{
-	config::{BackendMode, Relay, TcpForward, UdpForward},
+	config::{Relay, RelayEntry, RuntimeConfig, TcpForward, UdpForward, ValidatedRelay},
 	tls::{TlsConfigError, build_client_config},
 	tunnel::TunnelUdpInbound,
 	upstream_proxy::ProxyChain,
@@ -188,7 +188,7 @@ struct EstablishedRelay {
 
 struct FirstDial {
 	ctx: Arc<AppContext>,
-	relay: Relay,
+	relay: ValidatedRelay,
 	failure: Option<DialFailure>,
 }
 
@@ -200,6 +200,7 @@ struct DialFailure {
 
 impl FirstDial {
 	async fn attempt(&mut self, requested: Instant) -> eyre::Result<EstablishedRelay> {
+		let settings = self.relay.settings();
 		let delay = if let Some(failure) = &self.failure {
 			// Waiters that joined the failed attempt share its result. Only fresh
 			// traffic can initiate a retry, even if the relay has been idle.
@@ -213,14 +214,14 @@ impl FirstDial {
 					_ = tokio::time::sleep(remaining) => {}
 				}
 			}
-			previous.saturating_mul(2).min(self.relay.reconnect_max_backoff)
+			previous.saturating_mul(2).min(settings.reconnect_max_backoff)
 		} else {
-			self.relay.reconnect_initial_backoff
+			settings.reconnect_initial_backoff
 		};
 
 		dial(self.ctx.clone(), self.relay.clone()).await.inspect_err(|error| {
 			// A local TLS configuration error cannot be fixed by redialing.
-			let retry = !error.is::<TlsConfigError>() && !delay.is_zero() && !self.relay.reconnect_max_backoff.is_zero();
+			let retry = !error.is::<TlsConfigError>() && !delay.is_zero() && !settings.reconnect_max_backoff.is_zero();
 			self.failure = Some(DialFailure {
 				at: Instant::now(),
 				retry_after: retry.then_some(delay),
@@ -245,7 +246,7 @@ impl RelayOutbound {
 		})
 	}
 
-	fn deferred(ctx: Arc<AppContext>, relay: Relay) -> Arc<Self> {
+	fn deferred(ctx: Arc<AppContext>, relay: ValidatedRelay) -> Arc<Self> {
 		Arc::new(Self {
 			ready: OnceLock::new(),
 			pending: Mutex::new(Some(Box::new(FirstDial {
@@ -317,17 +318,15 @@ impl Outbound for ClientOutbound {
 }
 
 /// Build the outbound selected by `backend.mode`.
-async fn build_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+async fn build_outbound(ctx: Arc<AppContext>, relay: ValidatedRelay) -> eyre::Result<Arc<RelayOutbound>> {
 	dial(ctx, relay).await.map(RelayOutbound::established)
 }
 
-async fn dial(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
-	match relay.backend_mode {
-		BackendMode::Quinn => dial_quinn(ctx, relay).await,
+async fn dial(ctx: Arc<AppContext>, relay: ValidatedRelay) -> eyre::Result<EstablishedRelay> {
+	match relay {
+		ValidatedRelay::Quinn(relay) => dial_quinn(ctx, relay).await,
 		#[cfg(not(target_arch = "loongarch64"))]
-		BackendMode::Quiche => build_quiche_outbound(ctx, relay).await,
-		#[cfg(target_arch = "loongarch64")]
-		BackendMode::Quiche => eyre::bail!("Quiche is unavailable on LoongArch64; set backend.mode to \"quinn\""),
+		ValidatedRelay::Quiche(relay) => build_quiche_outbound(ctx, relay).await,
 	}
 }
 
@@ -347,6 +346,7 @@ fn install_crypto_provider() {
 /// (including `crate::tls` and the rustls client configuration it builds)
 /// without duplicating it.
 pub async fn build_quinn_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
+	relay.validate(RelayEntry::QuinnOutbound)?;
 	dial_quinn(ctx, relay).await.map(RelayOutbound::established)
 }
 
@@ -358,10 +358,6 @@ async fn dial_quinn(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Establis
 }
 
 async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
-	eyre::ensure!(
-		!relay.early_auth || relay.zero_rtt_handshake,
-		"early_auth requires zero_rtt_handshake = true"
-	);
 	install_crypto_provider();
 	let path = RelayPath::prepare(ctx, &relay).await?;
 	let sni = server_name(&relay);
@@ -389,10 +385,6 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 		err => eyre::Report::new(err),
 	})?;
 
-	eyre::ensure!(
-		!relay.idle_padding || !relay.idle_padding_threshold.is_zero(),
-		"idle_padding requires a positive idle_padding_threshold"
-	);
 	let transport = QuinnTransportOptions {
 		idle_padding_threshold: relay.idle_padding.then_some(relay.idle_padding_threshold),
 		handshake_buffer: relay.handshake_buffer,
@@ -462,13 +454,6 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 
 	let path = RelayPath::prepare(ctx, &relay).await?;
 	let sni = server_name(&relay);
-
-	if relay.disable_sni || relay.disable_native_certs || !relay.certificates.is_empty() {
-		eyre::bail!(
-			"the quiche backend cannot honour `[tls] disable_sni`, `[tls] disable_native_certs`, or `[tls] certificates`; \
-			 they only take effect on the quinn backend (the default)"
-		);
-	}
 
 	let connection = ConnectionOpts {
 		max_idle_timeout: relay.quiche.max_idle_time,
@@ -558,12 +543,16 @@ impl BoundForwarders {
 
 /// Wind framework plugin that wires a TUIC client's full runtime.
 pub struct TuicClientPlugin {
-	cfg: crate::Config,
+	cfg: eyre::Result<RuntimeConfig>,
 	bound_addr: Option<watch::Sender<Option<SocketAddr>>>,
 }
 
 impl TuicClientPlugin {
 	pub fn new(cfg: crate::Config) -> Self {
+		Self::from_runtime(cfg.into_runtime())
+	}
+
+	pub(crate) fn from_runtime(cfg: eyre::Result<RuntimeConfig>) -> Self {
 		Self { cfg, bound_addr: None }
 	}
 
@@ -577,25 +566,29 @@ impl TuicClientPlugin {
 
 impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
 	async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound>) -> eyre::Result<()> {
-		let authenticator = self.cfg.validate()?.map(|credentials| {
-			Arc::new(wind_socks::StaticUserPass::new(
-				String::from_utf8_lossy(credentials.username).into_owned(),
-				String::from_utf8_lossy(credentials.password).into_owned(),
-			)) as Arc<dyn wind_socks::UserPassAuthenticator>
+		let RuntimeConfig {
+			sniffer,
+			local,
+			credentials,
+			relay,
+			..
+		} = self.cfg?;
+		let authenticator = credentials.map(|(username, password)| {
+			Arc::new(wind_socks::StaticUserPass::new(username, password)) as Arc<dyn wind_socks::UserPassAuthenticator>
 		});
 		let ctx = app.context();
-		let sniffer = self.cfg.sniffer.build()?;
-		let local = self.cfg.local;
+		let sniffer = sniffer.build()?;
 		let forwarders = BoundForwarders::bind(local.tcp_forward, local.udp_forward, &ctx)?;
-		let relay = self.cfg.relay;
-		let lazy = relay.lazy;
+		let settings = relay.settings();
+		let lazy = settings.lazy;
+		let reconnect = settings.reconnect;
 		// Kept for the error context below: `relay` is moved into the factory.
-		let relay_server = format!("{}:{}", relay.server.0, relay.server.1);
+		let relay_server = format!("{}:{}", settings.server.0, settings.server.1);
 
 		let handler = if lazy {
 			// Lazy mode: defer QUIC connection until first traffic.
 			ClientOutbound::Lazy(LazyOutbound::new(Box::pin(async move {
-				if relay.reconnect {
+				if reconnect {
 					Ok(RelayOutbound::deferred(ctx, relay))
 				} else {
 					build_outbound(ctx, relay).await
@@ -649,7 +642,7 @@ mod tests {
 	use wind_core::{App, AppHandle};
 
 	use super::*;
-	use crate::config::UdpForward;
+	use crate::config::{BackendMode, UdpForward};
 
 	#[tokio::test]
 	async fn concurrent_first_requests_share_failure_and_shutdown_interrupts_backoff() -> eyre::Result<()> {
@@ -662,7 +655,12 @@ mod tests {
 			skip_cert_verify: true,
 			..Default::default()
 		};
-		let outbound = RelayOutbound::deferred(owner.context(), relay);
+		let cfg = crate::Config {
+			relay,
+			..Default::default()
+		}
+		.into_runtime()?;
+		let outbound = RelayOutbound::deferred(owner.context(), cfg.relay);
 		tokio::time::timeout(Duration::from_secs(5), async {
 			let (first, second) = tokio::join!(outbound.connection(), outbound.connection());
 			for result in [first, second] {
@@ -687,7 +685,7 @@ mod tests {
 		let owner = AppHandle::new();
 		let mut setup = FirstDial {
 			ctx: owner.context(),
-			relay: eager_config_that_cannot_be_set_up().relay,
+			relay: eager_config_that_cannot_be_set_up().into_runtime()?.relay,
 			failure: None,
 		};
 		let error = setup
@@ -698,6 +696,35 @@ mod tests {
 		assert!(error.is::<TlsConfigError>());
 		assert!(matches!(setup.failure, Some(DialFailure { retry_after: None, .. })));
 		owner.cancel();
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn explicit_quinn_builder_preserves_validation_diagnostics() -> eyre::Result<()> {
+		let owner = AppHandle::new();
+		for (relay, expected) in [
+			(
+				Relay {
+					early_auth: true,
+					..Default::default()
+				},
+				"early_auth requires zero_rtt_handshake = true",
+			),
+			(
+				Relay {
+					idle_padding: true,
+					idle_padding_threshold: Duration::ZERO,
+					..Default::default()
+				},
+				"idle_padding requires a positive idle_padding_threshold",
+			),
+		] {
+			let error = build_quinn_outbound(owner.context(), relay)
+				.await
+				.err()
+				.ok_or_else(|| eyre::eyre!("accepted invalid Quinn options"))?;
+			assert_eq!(error.to_string(), expected);
+		}
 		Ok(())
 	}
 
@@ -825,7 +852,12 @@ mod tests {
 			};
 			let owner = AppHandle::new();
 			let ctx = owner.context();
-			let result = tokio::time::timeout(Duration::from_secs(2), build_outbound(ctx.clone(), relay)).await?;
+			let cfg = crate::Config {
+				relay,
+				..Default::default()
+			}
+			.into_runtime()?;
+			let result = tokio::time::timeout(Duration::from_secs(2), build_outbound(ctx.clone(), cfg.relay)).await?;
 			owner.cancel();
 			let error = result.err().ok_or_else(|| eyre::eyre!("blackhole connected"))?;
 			assert!(error.to_string().contains("timed out"), "{error:#}");

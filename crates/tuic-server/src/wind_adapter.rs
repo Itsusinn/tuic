@@ -30,9 +30,8 @@ use wind_geodata::GeoData;
 use wind_socks::action::{SocksOutbound, SocksOutboundOpts};
 
 use crate::{
-	config::{OutboundRule, SecurityConfig},
+	config::{OutboundRule, SecurityConfig, reparse_rule, routing_rules},
 	destination_guard::{GuardedOutbound, check_destination},
-	legacy::acl_to_rules,
 };
 
 /// Inbound QUIC listener selected by `backend.mode`.
@@ -228,32 +227,19 @@ pub struct TuicRouter<R = ServerResolver> {
 
 impl<R: Resolver> TuicRouter<R> {
 	pub fn new(cfg: &crate::Config, resolver: Arc<R>, geodata: Option<Arc<GeoData>>) -> eyre::Result<Self> {
-		let converted = acl_to_rules(&cfg.acl)?;
-		// The configuration layer already parses every entry into a `Rule`,
-		// but render it back to text and re-parse so this router accepts
-		// exactly the strings the rule grammar defines. `Display` and the
-		// parser share one positional grammar, so the round trip is lossless
-		// for every rule `Rule::parse` accepted (see
-		// `explicit_rules_survive_the_display_parse_round_trip`). A failure
-		// here means the rule grammar and its renderer disagree, which must
-		// stop startup with a diagnostic instead of panicking on a runtime
-		// thread.
-		let explicit: Vec<Rule> = cfg
-			.rules
-			.iter()
-			.map(|r| {
-				let line = r.to_string();
-				Rule::parse(&line).wrap_err_with(|| format!("configured routing rule {line:?} cannot be re-parsed"))
-			})
-			.collect::<eyre::Result<_>>()?;
-		let all_rules: Vec<Rule> = converted.into_iter().chain(explicit).collect();
+		let explicit = cfg.rules.iter().map(reparse_rule).collect::<eyre::Result<_>>()?;
+		Self::from_rules(&cfg.security, routing_rules(&cfg.acl, explicit)?, resolver, geodata)
+	}
 
+	pub(crate) fn from_rules(
+		security: &SecurityConfig,
+		all_rules: Vec<Rule>,
+		resolver: Arc<R>,
+		geodata: Option<Arc<GeoData>>,
+	) -> eyre::Result<Self> {
 		let acl_engine = if all_rules.is_empty() {
 			None
 		} else {
-			if !cfg.acl.is_empty() {
-				tracing::info!("[router] converted {} legacy ACL rule(s) to Metacubex format", cfg.acl.len());
-			}
 			// IP rules may need DNS even when destination restrictions are disabled.
 			let mut builder = AclEngine::builder("default").resolver(resolver.clone()).rules(all_rules);
 			if let Some(gd) = geodata {
@@ -263,7 +249,7 @@ impl<R: Resolver> TuicRouter<R> {
 		};
 
 		Ok(Self {
-			security: cfg.security.clone(),
+			security: security.clone(),
 			resolver,
 			acl_engine,
 		})
@@ -635,12 +621,36 @@ mod tests {
 		);
 	}
 
-	/// The explicit rule list is fed to the router through
-	/// `to_string()` → `Rule::parse`, so that round trip is the invariant the
-	/// router depends on. Exercise one representative rule per grammar shape,
-	/// including the shapes whose `Display` output looks suspicious — nested
-	/// compounds and the target-less sub-rules that `parse_compound`
-	/// produces — and require the render/re-parse pair to be lossless.
+	#[tokio::test]
+	async fn malformed_public_rules_fail_both_router_and_plugin_startup() -> eyre::Result<()> {
+		use wind_core::rule::RuleType;
+
+		for rule_type in [
+			RuleType::And(Vec::new()),
+			RuleType::DomainKeyword(String::new()),
+			RuleType::DstPortRange(90, 80),
+		] {
+			let mut cfg = crate::Config::default();
+			cfg.rules.push(Rule {
+				rule_type,
+				target: "reject".into(),
+				options: vec![],
+			});
+			let err = TuicRouter::new(&cfg, default_resolver(), None)
+				.err()
+				.ok_or_else(|| eyre::eyre!("router accepted malformed rule"))?;
+			assert!(err.to_string().contains("cannot be re-parsed"), "{err:#}");
+			let err = crate::run(cfg)
+				.await
+				.err()
+				.ok_or_else(|| eyre::eyre!("server accepted malformed rule"))?;
+			assert!(err.to_string().contains("cannot be re-parsed"), "{err:#}");
+		}
+		Ok(())
+	}
+
+	/// The borrowed constructor and public Config values rely on Wind's
+	/// Display/parse round trip, including nested target-less sub-rules.
 	#[test]
 	fn explicit_rules_survive_the_display_parse_round_trip() {
 		let inputs = [

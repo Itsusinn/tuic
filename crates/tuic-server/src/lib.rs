@@ -84,9 +84,23 @@ pub async fn run(cfg: Config) -> eyre::Result<ServerGuard> {
 /// caller can bind to `0.0.0.0:0` and read the OS-assigned port without a
 /// bind/unbind race.
 pub async fn run_with_cancel(cfg: Config, cancel: CancellationToken) -> eyre::Result<ServerGuard> {
+	start(config::StartupConfig::from_public(cfg), cancel).await
+}
+
+/// Startup path shared with the binary. Keep parsed routing rules owned by
+/// the loader until they reach the router.
+#[doc(hidden)]
+pub async fn run_from_cli(cli: Cli, env: config::EnvState) -> eyre::Result<(ServerGuard, log::LogGuards)> {
+	let file = config::load_config(cli, env).await?;
+	let guards = log::init(file.config())?;
+	let server = start(file, CancellationToken::new()).await?;
+	Ok((server, guards))
+}
+
+async fn start(cfg: config::StartupConfig, cancel: CancellationToken) -> eyre::Result<ServerGuard> {
 	let (addr_tx, mut addr_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
-	let restful_channel = cfg.restful.enabled.then(restful::restful_addr_channel);
-	let plugin = TuicServerPlugin::new(cfg).with_bound_addr(addr_tx);
+	let restful_channel = cfg.config().restful.enabled.then(restful::restful_addr_channel);
+	let plugin = TuicServerPlugin::from_startup(cfg).with_bound_addr(addr_tx);
 	let (plugin, restful_receiver) = match restful_channel {
 		Some((tx, rx)) => (plugin.with_restful_bound_addr(tx), Some(rx)),
 		None => (plugin, None),

@@ -6,7 +6,7 @@ use clap::Parser;
 use tikv_jemallocator::Jemalloc;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use tuic_client::config::{Cli, Config, EnvState};
+use tuic_client::config::{Cli, EnvState, RuntimeConfig};
 #[cfg(feature = "jemallocator")]
 #[global_allocator]
 static GLOBAL: Jemalloc = Jemalloc;
@@ -41,14 +41,14 @@ async fn main() -> eyre::Result<()> {
 	let cli = Cli::parse();
 	let env_state = EnvState::from_system();
 
-	let cfg = match Config::parse(cli, env_state) {
+	let cfg = match RuntimeConfig::parse(cli, env_state) {
 		Ok(cfg) => cfg,
 		Err(err) => {
 			eprintln!("Error: {err}");
 			process::exit(1);
 		}
 	};
-	let level = tracing::Level::from_str(&cfg.log_level)?;
+	let level = tracing::Level::from_str(cfg.log_level())?;
 	let filter = tracing_subscriber::filter::Targets::new()
 		.with_targets(LOG_TARGETS.map(|target| (target, level)))
 		.with_default(LevelFilter::INFO);
@@ -64,7 +64,7 @@ async fn main() -> eyre::Result<()> {
 				)),
 		)
 		.try_init()?;
-	let mut guard = tuic_client::run(cfg).await?;
+	let mut guard = cfg.run().await?;
 	tracing::info!("TUIC client SOCKS5 server listening on {}", guard.socks5_addr);
 	tokio::select! {
 		result = guard.wait() => result,

@@ -59,8 +59,7 @@ pub(super) struct StagedQuicheTls {
 }
 
 impl StagedQuicheTls {
-	pub(super) async fn prepare(tls: &TlsConfig) -> eyre::Result<Self> {
-		let source = tls.certificate_source();
+	pub(super) async fn prepare(tls: &TlsConfig, source: CertificateSource) -> eyre::Result<Self> {
 		let renewal = match source {
 			CertificateSource::Acme => Some(AcmeRenewal::provision(tls).await?),
 			CertificateSource::Files | CertificateSource::SelfSigned => None,
@@ -224,12 +223,12 @@ mod tests {
 			self_sign: true,
 			..Default::default()
 		};
-		let abandoned = StagedQuicheTls::prepare(&tls).await?;
+		let abandoned = StagedQuicheTls::prepare(&tls, tls.certificate_source()).await?;
 		let dir = abandoned.dir.0.clone();
 		drop(abandoned);
 		assert!(!dir.exists());
 
-		let staged = StagedQuicheTls::prepare(&tls).await?;
+		let staged = StagedQuicheTls::prepare(&tls, tls.certificate_source()).await?;
 		let dir = staged.dir.0.clone();
 		let ctx = wind_core::AppHandle::new();
 		let (cert, key, _store) = staged.activate(&ctx.context());

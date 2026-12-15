@@ -769,7 +769,7 @@ fn generate_random_alphanumeric_string(min: usize, max: usize) -> String {
 }
 
 impl Config {
-	pub(crate) fn validate_early_auth(&self) -> eyre::Result<()> {
+	fn validate(&self) -> eyre::Result<()> {
 		eyre::ensure!(
 			!(self.experimental.early_auth
 				|| self.experimental.handshake_buffer == Some(true)
@@ -781,13 +781,15 @@ impl Config {
 			self.experimental.handshake_copy != Some(true) || self.experimental.early_auth,
 			"handshake_copy requires early_auth = true"
 		);
-		Ok(())
+		self.validate_outbound_rules()
 	}
 
+	/// Consume each legacy value once so a subsequent startup preserves edits
+	/// to the migrated configuration.
 	pub fn migrate(&mut self) {
 		#[allow(deprecated)]
 		{
-			if let Some(self_sign) = self.__self_sign {
+			if let Some(self_sign) = self.__self_sign.take() {
 				self.tls.self_sign = self_sign;
 			}
 			if let Some(certificate) = self.__certificate.take() {
@@ -796,7 +798,7 @@ impl Config {
 			if let Some(private_key) = self.__private_key.take() {
 				self.tls.private_key = private_key;
 			}
-			if let Some(auto_ssl) = self.__auto_ssl {
+			if let Some(auto_ssl) = self.__auto_ssl.take() {
 				self.tls.auto_ssl = auto_ssl;
 			}
 			if let Some(hostname) = self.__hostname.take() {
@@ -820,31 +822,31 @@ impl Config {
 			if let Some(quic) = self.__quic.take() {
 				self.backend.quinn = quic;
 			}
-			if let Some(congestion_control) = self.__congestion_control {
+			if let Some(congestion_control) = self.__congestion_control.take() {
 				self.backend.quinn.congestion_control.controller = congestion_control;
 			}
-			if let Some(max_idle_time) = self.__max_idle_time {
+			if let Some(max_idle_time) = self.__max_idle_time.take() {
 				self.backend.quinn.max_idle_time = max_idle_time;
 			}
-			if let Some(initial_window) = self.__initial_window {
+			if let Some(initial_window) = self.__initial_window.take() {
 				self.backend.quinn.congestion_control.initial_window = initial_window;
 			}
-			if let Some(send_window) = self.__send_window {
+			if let Some(send_window) = self.__send_window.take() {
 				self.backend.quinn.send_window = send_window;
 			}
-			if let Some(receive_window) = self.__receive_window {
+			if let Some(receive_window) = self.__receive_window.take() {
 				self.backend.quinn.receive_window = receive_window;
 			}
-			if let Some(initial_mtu) = self.__initial_mtu {
+			if let Some(initial_mtu) = self.__initial_mtu.take() {
 				self.backend.quinn.initial_mtu = initial_mtu;
 			}
-			if let Some(min_mtu) = self.__min_mtu {
+			if let Some(min_mtu) = self.__min_mtu.take() {
 				self.backend.quinn.min_mtu = min_mtu;
 			}
-			if let Some(gso) = self.__gso {
+			if let Some(gso) = self.__gso.take() {
 				self.backend.quinn.gso = gso;
 			}
-			if let Some(pmtu) = self.__pmtu {
+			if let Some(pmtu) = self.__pmtu.take() {
 				self.backend.quinn.pmtu = pmtu;
 			}
 		}
@@ -906,7 +908,7 @@ impl Config {
 	///
 	/// The reported error names the offending entry of `[outbound]`, with
 	/// `default` standing for `[outbound.default]`.
-	pub(crate) fn validate_outbound_rules(&self) -> eyre::Result<()> {
+	fn validate_outbound_rules(&self) -> eyre::Result<()> {
 		// `[outbound.default]` is always present (it has a built-in default),
 		// so it is validated together with the named rules.
 		let rules = std::iter::once(("default", &self.outbound.default))
@@ -1057,6 +1059,22 @@ fn serialize_example_config(config: &Config) -> eyre::Result<String> {
 }
 
 pub async fn parse_config(cli: Cli, env_state: EnvState) -> eyre::Result<Config> {
+	Ok(load_config(cli, env_state).await?.config)
+}
+
+// Keep the provenance of rules parsed by deserialize_rules until startup.
+// Returning the public Config discards this guarantee: callers can edit it.
+pub(crate) struct StartupConfig {
+	config: Config,
+	source: ConfigSource,
+}
+
+enum ConfigSource {
+	File,
+	Public,
+}
+
+pub(crate) async fn load_config(cli: Cli, env_state: EnvState) -> eyre::Result<StartupConfig> {
 	if cli.init {
 		warn!("Generating an example configuration to config.toml......");
 
@@ -1132,9 +1150,7 @@ pub async fn parse_config(cli: Cli, env_state: EnvState) -> eyre::Result<Config>
 	let mut config: Config = figmet.extract()?;
 
 	config.migrate();
-
-	config.validate_early_auth()?;
-	config.validate_outbound_rules()?;
+	config.validate()?;
 
 	if config.data_dir.to_str() == Some("") {
 		config.data_dir = std::env::current_dir()?
@@ -1170,18 +1186,104 @@ pub async fn parse_config(cli: Cli, env_state: EnvState) -> eyre::Result<Config>
 		config.tls.private_key.clone()
 	};
 
-	// Validate TLS cert/key files exist when they are required (not self-sign,
-	// not ACME — ACME provisions them at runtime).
-	if config.tls.certificate_source() == CertificateSource::Files {
-		if !config.tls.certificate.as_os_str().is_empty() && !tokio::fs::try_exists(&config.tls.certificate).await? {
-			eyre::bail!("TLS certificate file not found: {}", config.tls.certificate.display());
+	config.tls.check_files(config.tls.certificate_source()).await?;
+	Ok(StartupConfig {
+		config,
+		source: ConfigSource::File,
+	})
+}
+
+impl TlsConfig {
+	async fn check_files(&self, source: CertificateSource) -> eyre::Result<()> {
+		// Validate TLS cert/key files exist when they are required (not self-sign,
+		// not ACME — ACME provisions them at runtime).
+		if source == CertificateSource::Files {
+			if !self.certificate.as_os_str().is_empty() && !tokio::fs::try_exists(&self.certificate).await? {
+				eyre::bail!("TLS certificate file not found: {}", self.certificate.display());
+			}
+			if !self.private_key.as_os_str().is_empty() && !tokio::fs::try_exists(&self.private_key).await? {
+				eyre::bail!("TLS private key file not found: {}", self.private_key.display());
+			}
 		}
-		if !config.tls.private_key.as_os_str().is_empty() && !tokio::fs::try_exists(&config.tls.private_key).await? {
-			eyre::bail!("TLS private key file not found: {}", config.tls.private_key.display());
+		Ok(())
+	}
+}
+
+pub(crate) enum RuntimeBackend {
+	Quinn(CertificateSource),
+	#[cfg(not(target_arch = "loongarch64"))]
+	Quiche(CertificateSource),
+}
+
+pub(crate) struct RuntimeConfig {
+	pub cfg: Config,
+	pub backend: RuntimeBackend,
+	pub rules: Vec<Rule>,
+}
+
+impl StartupConfig {
+	pub(crate) fn from_public(mut config: Config) -> Self {
+		config.migrate();
+		Self {
+			config,
+			source: ConfigSource::Public,
 		}
 	}
 
-	Ok(config)
+	pub(crate) fn config(&self) -> &Config {
+		&self.config
+	}
+
+	pub(crate) async fn into_runtime(self) -> eyre::Result<RuntimeConfig> {
+		let mut cfg = self.config;
+		let source = cfg.tls.certificate_source();
+		let backend = match cfg.backend.mode {
+			BackendMode::Quinn => {
+				eyre::ensure!(
+					cfg.tls.ech.is_none(),
+					"tls.ech currently requires the quiche backend; rustls has no server ECH support"
+				);
+				RuntimeBackend::Quinn(source)
+			}
+			#[cfg(not(target_arch = "loongarch64"))]
+			BackendMode::Quiche => RuntimeBackend::Quiche(source),
+			#[cfg(target_arch = "loongarch64")]
+			BackendMode::Quiche => eyre::bail!("Quiche is unavailable on LoongArch64; set backend.mode to \"quinn\""),
+		};
+		if matches!(self.source, ConfigSource::Public) {
+			cfg.validate()?;
+			// Library callers supply their own paths. Only the file loader
+			// resolves relative paths against data_dir and creates directories.
+			cfg.tls.check_files(source).await?;
+		}
+		for rule in &mut cfg.rules {
+			// Public fields may have changed. Wind also accepts an empty
+			// top-level target but omits it in Display. Preserve the old
+			// startup diagnostic for that exceptional file input.
+			if matches!(self.source, ConfigSource::Public) || rule.target.is_empty() {
+				*rule = reparse_rule(rule)?;
+			}
+		}
+		let rules = routing_rules(&cfg.acl, std::mem::take(&mut cfg.rules))?;
+		Ok(RuntimeConfig { cfg, backend, rules })
+	}
+}
+
+// Wind 0.4 has neither Rule::validate nor Clone. Use its grammar for
+// untrusted public values and for the borrowed router constructor.
+pub(crate) fn reparse_rule(rule: &Rule) -> eyre::Result<Rule> {
+	let line = rule.to_string();
+	Rule::parse(&line).wrap_err_with(|| format!("configured routing rule {line:?} cannot be re-parsed"))
+}
+
+pub(crate) fn routing_rules(acl: &[AclRule], explicit: Vec<Rule>) -> eyre::Result<Vec<Rule>> {
+	if acl.is_empty() {
+		return Ok(explicit);
+	}
+	let mut rules = crate::legacy::acl_to_rules(acl)?;
+	tracing::info!("[router] converted {} legacy ACL rule(s) to Metacubex format", acl.len());
+	rules.extend(explicit);
+	Ok(rules)
 }
 
 #[cfg(test)]
@@ -1196,6 +1298,119 @@ mod tests {
 	use super::*;
 	use crate::legacy::{AclPortSpec, AclProtocol};
 
+
+	#[tokio::test]
+	async fn file_startup_moves_parsed_rules_after_legacy_acl() -> eyre::Result<()> {
+		let dir = tempdir()?;
+		for (ext, input) in [
+			(
+				"toml",
+				"self_sign = true\nacl = 'first example.invalid'\nrules = ['DOMAIN,example.invalid,second']",
+			),
+			(
+				"json5",
+				"{self_sign:true, acl:'first example.invalid', rules:['DOMAIN,example.invalid,second']}",
+			),
+			(
+				"yaml",
+				"self_sign: true\nacl: first example.invalid\nrules: ['DOMAIN,example.invalid,second']",
+			),
+		] {
+			let path = dir.path().join(format!("config.{ext}"));
+			fs::write(&path, input)?;
+			let cli = Cli {
+				config: Some(path),
+				dir: None,
+				init: false,
+			};
+			let file = load_config(cli, EnvState::default()).await?;
+			let target = file.config().rules[0].target.as_ptr();
+			let runtime = file.into_runtime().await?;
+			assert!(matches!(
+				runtime.backend,
+				RuntimeBackend::Quinn(CertificateSource::SelfSigned)
+			));
+			assert_eq!(runtime.rules.len(), 2);
+			assert_eq!(runtime.rules[0].target, "first");
+			assert_eq!(runtime.rules[1].target, "second");
+			assert_eq!(runtime.rules[1].target.as_ptr(), target);
+		}
+		// An empty target used to fail during the router's render/parse pass.
+		let path = dir.path().join("empty.toml");
+		fs::write(&path, "rules = ['MATCH,']")?;
+		let cli = Cli {
+			config: Some(path),
+			dir: None,
+			init: false,
+		};
+		let file = load_config(cli, EnvState::default()).await?;
+		let err = file
+			.into_runtime()
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted empty target"))?;
+		assert!(err.to_string().contains("cannot be re-parsed"), "{err:#}");
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn startup_checks_public_config_after_file_migration() -> eyre::Result<()> {
+		let mut cfg = test_parse_config("self_sign = true\ngso = false", ".toml").await?;
+		cfg.backend.quinn.gso = true;
+		let runtime = StartupConfig::from_public(cfg).into_runtime().await?;
+		assert!(runtime.cfg.backend.quinn.gso, "legacy values are consumed once");
+
+		let mut cfg = runtime.cfg;
+		cfg.outbound.default.kind = "socks5".into();
+		let err = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted missing SOCKS address"))?;
+		assert!(err.to_string().contains("no usable `addr`"), "{err:#}");
+
+		let mut cfg = Config::default();
+		cfg.tls.ech = Some(EchConfig {
+			config: "unused".into(),
+			private_key: "unused".into(),
+		});
+		let err = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted ECH on Quinn"))?;
+		assert!(err.to_string().contains("tls.ech currently requires"), "{err:#}");
+
+		let dir = tempdir()?;
+		let mut cfg = Config::default();
+		cfg.tls.certificate = dir.path().join("missing.pem");
+		let err = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted missing TLS file"))?;
+		assert!(err.to_string().contains("TLS certificate file not found"), "{err:#}");
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn startup_rejects_invalid_legacy_conditions_and_handshake_options() -> eyre::Result<()> {
+		let mut cfg = Config::default();
+		cfg.experimental.early_auth = true;
+		let err = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted early auth"))?;
+		assert!(err.to_string().contains("zero_rtt_handshake"), "{err:#}");
+
+		let mut cfg = Config::default();
+		let mut acl = crate::legacy::parse_acl_rule("reject example.invalid 443")?;
+		acl.addr = AclAddress::Domain(String::new());
+		cfg.acl.push(acl);
+		let err = crate::run(cfg)
+			.await
+			.err()
+			.ok_or_else(|| eyre::eyre!("accepted invalid ACL"))?;
+		assert!(err.to_string().contains("cannot be lowered"), "{err:#}");
+		Ok(())
+	}
 
 	#[test]
 	fn config_sections_reject_ambiguity() {
