@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::relay;
 
-async fn recover(backend: Backend) -> Result<()> {
+async fn first_dial(backend: Backend, reconnect: bool) -> Result<()> {
 	install_crypto_provider();
 	let directory = tempfile::tempdir()?;
 	let user = Uuid::new_v4();
@@ -18,6 +18,7 @@ async fn recover(backend: Backend) -> Result<()> {
 	let address = silent.local_addr()?;
 	let mut config = tuic_client_config(address.port(), 0, user, &password, false, backend);
 	assert!(config.relay.lazy && config.relay.reconnect);
+	config.relay.reconnect = reconnect;
 	config.relay.timeout = Duration::from_secs(1);
 	config.relay.reconnect_initial_backoff = Duration::from_millis(50);
 	let client = tuic_client::run(config).await?;
@@ -34,7 +35,12 @@ async fn recover(backend: Backend) -> Result<()> {
 		let server = tuic_server::run(quinn_server_config(address, directory.path().into(), user, &password, false)).await?;
 		let second = relay::exchange(&socks).await;
 		server.shutdown().await;
-		second
+		if reconnect {
+			second
+		} else {
+			ensure!(second.is_err(), "reconnect=false retried a failed first dial");
+			Ok(())
+		}
 	}
 	.await;
 	client.shutdown().await;
@@ -43,11 +49,16 @@ async fn recover(backend: Backend) -> Result<()> {
 
 #[tokio::test]
 async fn quinn_first_dial_timeout() -> Result<()> {
-	timeout(Duration::from_secs(20), recover(Backend::Quinn)).await?
+	timeout(Duration::from_secs(20), first_dial(Backend::Quinn, true)).await?
+}
+
+#[tokio::test]
+async fn disabled_reconnect_keeps_first_dial_failure() -> Result<()> {
+	timeout(Duration::from_secs(20), first_dial(Backend::Quinn, false)).await?
 }
 
 #[cfg(not(target_arch = "loongarch64"))]
 #[tokio::test]
 async fn quiche_first_dial_timeout() -> Result<()> {
-	timeout(Duration::from_secs(20), recover(Backend::Quiche)).await?
+	timeout(Duration::from_secs(20), first_dial(Backend::Quiche, true)).await?
 }

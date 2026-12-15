@@ -133,13 +133,13 @@ async fn chained_forwards(mode: tuic_client::config::BackendMode, lazy: bool) ->
 		..Default::default()
 	})
 	.await;
-	let observed = proxy.associations.load(Ordering::SeqCst) > 0
-		&& proxy.packets.load(Ordering::SeqCst) > 0
-		&& proxy.replies.load(Ordering::SeqCst) > 0;
+	let associations = proxy.associations.load(Ordering::SeqCst);
+	let observed = proxy.packets.load(Ordering::SeqCst) > 0 && proxy.replies.load(Ordering::SeqCst) > 0;
 	let proxy_result = proxy.shutdown().await;
 	server.shutdown().await;
 	result?;
 	proxy_result?;
+	assert_eq!(associations, 1, "SOCKS and forward listeners must share a single relay");
 	eyre::ensure!(observed, "configured SOCKS5 proxy did not carry the forward traffic");
 	Ok(())
 }

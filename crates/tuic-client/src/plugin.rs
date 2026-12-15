@@ -33,12 +33,15 @@ use crate::{
 	upstream_proxy::ProxyChain,
 };
 
-/// Simple router: everything goes to the TUIC outbound.
+const RELAY_TAG: &str = "default";
+
+/// Wind requires a router even for fixed inbounds. Additional inbounds
+/// registered by an embedding application can still use this default.
 pub struct ClientRouter;
 
 impl wind_core::Router for ClientRouter {
 	async fn route(&self, _: wind_core::RouteRequest<'_>) -> eyre::Result<wind_core::RouteDecision<'_>> {
-		Ok(wind_core::RouteDecision::forward("default"))
+		Ok(wind_core::RouteDecision::forward(RELAY_TAG))
 	}
 }
 
@@ -153,29 +156,20 @@ use wind_tuic::quiche::TuicheOutbound;
 
 /// Handshaking alone does not start the relay's heartbeat and stream supervisor.
 enum ConnectedRelay {
-	Quinn(Arc<TuicOutbound>),
+	Quinn(Box<TuicOutbound>),
 	#[cfg(not(target_arch = "loongarch64"))]
-	Quiche(Arc<TuicheOutbound>),
+	Quiche(Box<TuicheOutbound>),
 }
 
 impl ConnectedRelay {
 	async fn start_poll(&self, on_demand: Option<Duration>) -> eyre::Result<()> {
-		match self {
-			Self::Quinn(outbound) => {
-				match on_demand {
-					Some(timeout) => outbound.start_on_demand(timeout)?,
-					None => outbound.start_poll().await?,
-				}
-				Ok(())
-			}
+		match (self, on_demand) {
+			(Self::Quinn(outbound), Some(timeout)) => outbound.start_on_demand(timeout),
+			(Self::Quinn(outbound), None) => outbound.start_poll().await,
 			#[cfg(not(target_arch = "loongarch64"))]
-			Self::Quiche(outbound) => {
-				match on_demand {
-					Some(timeout) => outbound.start_on_demand(timeout)?,
-					None => outbound.start_poll().await?,
-				}
-				Ok(())
-			}
+			(Self::Quiche(outbound), Some(timeout)) => outbound.start_on_demand(timeout),
+			#[cfg(not(target_arch = "loongarch64"))]
+			(Self::Quiche(outbound), None) => outbound.start_poll().await,
 		}
 	}
 }
@@ -231,8 +225,8 @@ impl FirstDial {
 	}
 }
 
-/// Wind's LazyOutbound caches the result of its factory permanently. Only
-/// construct this owner there: a transient network error belongs to a dial.
+/// One owner for all listeners. After the first successful dial, traffic
+/// reaches the backend without locking the setup state.
 pub struct RelayOutbound {
 	ready: OnceLock<EstablishedRelay>,
 	pending: Mutex<Option<Box<FirstDial>>>,
@@ -267,8 +261,9 @@ impl RelayOutbound {
 			// Cancellation drops the attempt and any proxy chain. Keep the
 			// original configuration until a supervisor is running.
 			let connection = setup.attempt(requested).await?;
-			self.ready.get_or_init(|| connection);
+			let ready = self.ready.get_or_init(|| connection);
 			*pending = None;
+			return Ok(&ready.relay);
 		}
 		Ok(&self
 			.ready
@@ -323,10 +318,17 @@ async fn build_outbound(ctx: Arc<AppContext>, relay: ValidatedRelay) -> eyre::Re
 }
 
 async fn dial(ctx: Arc<AppContext>, relay: ValidatedRelay) -> eyre::Result<EstablishedRelay> {
-	match relay {
-		ValidatedRelay::Quinn(relay) => dial_quinn(ctx, relay).await,
-		#[cfg(not(target_arch = "loongarch64"))]
-		ValidatedRelay::Quiche(relay) => build_quiche_outbound(ctx, relay).await,
+	let timeout = relay.settings().timeout;
+	let setup = async {
+		match relay {
+			ValidatedRelay::Quinn(relay) => dial_quinn(ctx.clone(), relay).await,
+			#[cfg(not(target_arch = "loongarch64"))]
+			ValidatedRelay::Quiche(relay) => dial_quiche(ctx.clone(), relay).await,
+		}
+	};
+	tokio::select! {
+		_ = ctx.cancelled() => Err(eyre::eyre!("TUIC setup cancelled")),
+		result = tokio::time::timeout(timeout, setup) => result.wrap_err("TUIC setup timed out")?,
 	}
 }
 
@@ -347,17 +349,10 @@ fn install_crypto_provider() {
 /// without duplicating it.
 pub async fn build_quinn_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Arc<RelayOutbound>> {
 	relay.validate(RelayEntry::QuinnOutbound)?;
-	dial_quinn(ctx, relay).await.map(RelayOutbound::established)
+	build_outbound(ctx, ValidatedRelay::Quinn(relay)).await
 }
 
 async fn dial_quinn(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
-	tokio::select! {
-		_ = ctx.cancelled() => Err(eyre::eyre!("TUIC setup cancelled")),
-		result = tokio::time::timeout(relay.timeout, build_quinn_outbound_inner(ctx.clone(), relay)) => { result.wrap_err("TUIC setup timed out")? }
-	}
-}
-
-async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	install_crypto_provider();
 	let path = RelayPath::prepare(ctx, &relay).await?;
 	let sni = server_name(&relay);
@@ -425,7 +420,7 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 			crypto_wrapper: None,
 		};
 		let outbound = TuicOutbound::new_with_transport_and_auth(ctx, opts, transport, relay.early_auth).await?;
-		Ok(ConnectedRelay::Quinn(Arc::new(outbound)))
+		Ok(ConnectedRelay::Quinn(Box::new(outbound)))
 	})
 	.await
 }
@@ -437,15 +432,7 @@ async fn build_quinn_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre:
 /// disable_native_certs`, and the `[tls] certificates` list have no counterpart
 /// in the quiche TLS settings, so configuration validation rejects them.
 #[cfg(not(target_arch = "loongarch64"))]
-async fn build_quiche_outbound(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
-	tokio::select! {
-		_ = ctx.cancelled() => Err(eyre::eyre!("TUIC setup cancelled")),
-		result = tokio::time::timeout(relay.timeout, build_quiche_outbound_inner(ctx.clone(), relay)) => { result.wrap_err("TUIC setup timed out")? }
-	}
-}
-
-#[cfg(not(target_arch = "loongarch64"))]
-async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
+async fn dial_quiche(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	use wind_tuic::quiche::{
 		ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutboundOpts, UdpRelayMode as QuicheUdpRelayMode,
 	};
@@ -496,7 +483,7 @@ async fn build_quiche_outbound_inner(ctx: Arc<AppContext>, relay: Relay) -> eyre
 	path.connect(relay.timeout, relay.disable_heartbeat, |ctx, socket_factory| async move {
 		let outbound =
 			TuicheOutbound::new_with_socket_factory_and_pq(ctx, opts, socket_factory, relay.prefer_post_quantum).await?;
-		Ok(ConnectedRelay::Quiche(Arc::new(outbound)))
+		Ok(ConnectedRelay::Quiche(Box::new(outbound)))
 	})
 	.await
 }
@@ -530,13 +517,13 @@ impl BoundForwarders {
 		})
 	}
 
-	fn register(self, app: &mut Startup<ClientRouter, ClientOutbound>) {
+	fn register(self, app: &mut Startup<ClientRouter, impl Outbound>) {
 		for inbound in self.tcp {
-			app.add_inbound_with(move |_: InboundHooks, _: Arc<AppContext>| inbound);
+			app.add_inbound_with_outbound(RELAY_TAG, move |_, _| inbound);
 		}
 
 		for inbound in self.udp {
-			app.add_inbound_with(move |_: InboundHooks, _: Arc<AppContext>| inbound);
+			app.add_inbound_with_outbound(RELAY_TAG, move |_, _| inbound);
 		}
 	}
 }
@@ -562,10 +549,12 @@ impl TuicClientPlugin {
 		self.bound_addr = Some(tx);
 		self
 	}
-}
 
-impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
-	async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound>) -> eyre::Result<()> {
+	async fn register<O: Outbound, F: Future<Output = eyre::Result<Arc<O>>>>(
+		self,
+		app: &mut Startup<ClientRouter, O>,
+		build: impl FnOnce(Arc<AppContext>, ValidatedRelay) -> F,
+	) -> eyre::Result<()> {
 		let RuntimeConfig {
 			sniffer,
 			local,
@@ -579,44 +568,16 @@ impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
 		let ctx = app.context();
 		let sniffer = sniffer.build()?;
 		let forwarders = BoundForwarders::bind(local.tcp_forward, local.udp_forward, &ctx)?;
-		let settings = relay.settings();
-		let lazy = settings.lazy;
-		let reconnect = settings.reconnect;
-		// Kept for the error context below: `relay` is moved into the factory.
-		let relay_server = format!("{}:{}", settings.server.0, settings.server.1);
+		let handler = build(ctx, relay).await?;
 
-		let handler = if lazy {
-			// Lazy mode: defer QUIC connection until first traffic.
-			ClientOutbound::Lazy(LazyOutbound::new(Box::pin(async move {
-				if reconnect {
-					Ok(RelayOutbound::deferred(ctx, relay))
-				} else {
-					build_outbound(ctx, relay).await
-				}
-			})))
-		} else {
-			// Eager mode: establish the QUIC connection immediately, and report
-			// a failure as a startup error. `build` already returns a `Result`,
-			// so panicking here would abort this task instead of failing the
-			// caller with the reason the relay could not be reached.
-			ClientOutbound::Eager(build_outbound(ctx, relay).await.wrap_err_with(|| {
-				format!(
-					"TUIC outbound setup failed in eager mode (`relay.lazy = false`, server {})",
-					relay_server
-				)
-			})?)
-		};
-
-		app.add_outbound("default", Arc::new(handler))?;
+		app.add_outbound(RELAY_TAG, handler)?;
 		app.set_router(ClientRouter);
 		app.set_tls_sniffer(sniffer);
-
-		// SOCKS5 inbound
 
 		let listen_addr = local.server;
 		let bound_addr = self.bound_addr;
 
-		app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
+		app.add_inbound_with_outbound(RELAY_TAG, move |hooks: InboundHooks, ctx: Arc<AppContext>| {
 			let opts = SocksInboundOpt {
 				listen_addr,
 				public_addr: None,
@@ -635,6 +596,47 @@ impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
 	}
 }
 
+async fn setup_relay(ctx: Arc<AppContext>, relay: ValidatedRelay) -> eyre::Result<Arc<RelayOutbound>> {
+	let settings = relay.settings();
+	if settings.lazy {
+		// Only new traffic can retry a failed dial. With retries disabled,
+		// the caller polls this setup inside Wind's one-shot factory.
+		return if settings.reconnect {
+			Ok(RelayOutbound::deferred(ctx, relay))
+		} else {
+			build_outbound(ctx, relay).await
+		};
+	}
+	let server = format!("{}:{}", settings.server.0, settings.server.1);
+	build_outbound(ctx, relay)
+		.await
+		.wrap_err_with(|| format!("TUIC outbound setup failed in eager mode (`relay.lazy = false`, server {server})"))
+}
+
+/// The standalone app can register the relay itself, without the public
+/// enum or a second initialization lock around a retryable first dial.
+pub(crate) struct StandaloneClient(pub TuicClientPlugin);
+
+impl Plugin<ClientRouter, RelayOutbound> for StandaloneClient {
+	async fn build(self, app: &mut Startup<ClientRouter, RelayOutbound>) -> eyre::Result<()> {
+		self.0.register(app, setup_relay).await
+	}
+}
+
+impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
+	async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound>) -> eyre::Result<()> {
+		// Other plugins can inspect the configured variant via Startup::outbound.
+		self.register(app, |ctx, relay| async move {
+			Ok(Arc::new(if relay.settings().lazy {
+				ClientOutbound::Lazy(LazyOutbound::new(Box::pin(setup_relay(ctx, relay))))
+			} else {
+				ClientOutbound::Eager(setup_relay(ctx, relay).await?)
+			}))
+		})
+		.await
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::time::Duration;
@@ -643,6 +645,30 @@ mod tests {
 
 	use super::*;
 	use crate::config::{BackendMode, UdpForward};
+
+	#[tokio::test]
+	async fn embedded_plugin_exports_the_lazy_default_to_other_plugins() -> eyre::Result<()> {
+		struct Consumer;
+		impl Plugin<ClientRouter, ClientOutbound> for Consumer {
+			async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound>) -> eyre::Result<()> {
+				eyre::ensure!(matches!(
+					app.outbound("default").map(Arc::as_ref),
+					Some(ClientOutbound::Lazy(_))
+				));
+				Ok(())
+			}
+		}
+
+		let mut cfg = crate::Config::default();
+		cfg.local.server = "127.0.0.1:0".parse()?;
+		let app = App::new().add_plugin(TuicClientPlugin::new(cfg)).add_plugin(Consumer);
+		let cancel = tokio_util::sync::CancellationToken::new();
+		tokio::time::timeout(
+			Duration::from_secs(5),
+			app.run_until_with_ready(cancel.cancelled(), || cancel.cancel()),
+		)
+		.await?
+	}
 
 	#[tokio::test]
 	async fn concurrent_first_requests_share_failure_and_shutdown_interrupts_backoff() -> eyre::Result<()> {

@@ -51,7 +51,7 @@ async fn tcp_half_close(socks: &str) -> Result<()> {
 	Ok(())
 }
 
-async fn tcp_server_first(socks: &str) -> Result<()> {
+pub(super) async fn tcp_server_first(socks: &str) -> Result<()> {
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let target = listener.local_addr()?;
 	let peer = async {
@@ -85,7 +85,7 @@ async fn echo_udp(socket: &UdpSocket) -> Result<()> {
 	}
 }
 
-async fn udp_target_switch(socks: &str) -> Result<()> {
+pub(super) async fn udp_target_switch(socks: &str) -> Result<()> {
 	let first = UdpSocket::bind("127.0.0.1:0").await?;
 	let second = UdpSocket::bind("127.0.0.1:0").await?;
 	let targets = [first.local_addr()?, second.local_addr()?, first.local_addr()?];

@@ -13,6 +13,8 @@ use tuic_client::{
 	config::{TcpForward, UdpForward},
 };
 
+use super::relay_semantics::{tcp_server_first, udp_target_switch};
+
 const LIMIT: Duration = Duration::from_secs(15);
 const UDP_IDLE: Duration = Duration::from_millis(200);
 
@@ -22,6 +24,9 @@ async fn start(
 	udp_targets: [SocketAddr; 2],
 ) -> Result<(tuic_client::ClientGuard, [SocketAddr; 2], [SocketAddr; 2])> {
 	config.local.server = "127.0.0.1:0".parse()?;
+	// Match-only sniffing has no consumer on a fixed route. Waiting for a
+	// ClientHello would stall both server-first exchanges past LIMIT.
+	config.sniffer = serde_json::from_value(serde_json::json!({"enabled":true,"ports":"*","timeout":"60s"}))?;
 	// ClientGuard currently reports only the SOCKS5 address. Reserve dynamic
 	// ports together, release them immediately before startup, and retry only
 	// an actual bind collision; relay/auth/config failures must remain failures.
@@ -178,7 +183,7 @@ pub async fn exercise(config: Config) -> Result<()> {
 	)
 	.await?;
 	let result = timeout(LIMIT, async {
-		let traffic = async {
+		let traffic = Box::pin(async {
 			let tcp_traffic = async {
 				for _ in 0..2 {
 					tokio::try_join!(
@@ -188,9 +193,16 @@ pub async fn exercise(config: Config) -> Result<()> {
 				}
 				Ok::<_, eyre::Report>(())
 			};
-			tokio::try_join!(tcp_traffic, udp_sources(udp[0], 30), udp_sources(udp[1], 40))?;
+			let socks = client.socks5_addr.to_string();
+			tokio::try_join!(
+				tcp_traffic,
+				udp_sources(udp[0], 30),
+				udp_sources(udp[1], 40),
+				tcp_server_first(&socks),
+				udp_target_switch(&socks),
+			)?;
 			Ok::<_, eyre::Report>(())
-		};
+		});
 		// All echo futures are scoped here; no detached tasks on any exit path.
 		tokio::select! {
 			result = traffic => result,

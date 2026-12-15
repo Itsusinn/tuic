@@ -64,7 +64,7 @@ impl Drop for ClientGuard {
 
 /// Run the TUIC client with the given configuration.
 ///
-/// Constructs a wind [`App`], registers the [`TuicClientPlugin`], and returns
+/// Constructs a wind [`App`], registers the client listeners, and returns
 /// a [`ClientGuard`] once the SOCKS5 inbound has bound its listen socket.
 pub async fn run(cfg: Config) -> eyre::Result<ClientGuard> {
 	run_with_cancel(cfg, CancellationToken::new()).await
@@ -87,15 +87,21 @@ impl config::RuntimeConfig {
 
 async fn start(cfg: config::RuntimeConfig, cancel: CancellationToken) -> eyre::Result<ClientGuard> {
 	let (addr_tx, mut addr_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
-	// The app deadline includes eager setup. Leave room for the full
-	// configured handshake timeout in addition to Wind's listener startup.
-	let mut app = App::new();
 	let relay = cfg.relay.settings();
-	if !relay.lazy {
-		app = app.set_startup_timeout(std::time::Duration::from_secs(30).saturating_add(relay.timeout));
-	}
+	let single_attempt = relay.lazy && !relay.reconnect;
+	let eager_timeout = (!relay.lazy).then_some(relay.timeout);
 	let plugin = TuicClientPlugin::from_runtime(Ok(cfg)).with_bound_addr(addr_tx);
-	let mut runtime = Runtime::launch(app, plugin, cancel.clone(), "client").await?;
+	let mut runtime = if single_attempt {
+		// Wind's one-shot factory preserves an interrupted dial and caches failure.
+		Runtime::launch(App::new(), plugin, cancel.clone(), "client").await?
+	} else {
+		// Budget for eager setup in addition to Wind's listener startup.
+		let mut app = App::new();
+		if let Some(timeout) = eager_timeout {
+			app = app.set_startup_timeout(std::time::Duration::from_secs(30).saturating_add(timeout));
+		}
+		Runtime::launch(app, plugin::StandaloneClient(plugin), cancel.clone(), "client").await?
+	};
 	let startup = runtime.bound_address(&mut addr_rx, "client SOCKS5 inbound").await;
 
 	match startup {
