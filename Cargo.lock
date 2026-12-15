@@ -5843,9 +5843,9 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "wind-acl"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8b6aa9fb4a9dd9372257b38b90bc2361bb82f9833eaa7ba7cc056c7b9f7e6f4"
+checksum = "b7623762342ad13012a31c880c2d58308a4c930703d08fc596ca33d044880ce2"
 dependencies = [
  "eyre",
  "ipnet",
@@ -5861,9 +5861,9 @@ dependencies = [
 
 [[package]]
 name = "wind-acme"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90f7e13ac629edc4a79bf945f057547be2f19dcaa6bad53d6c6fc7c17417f6d6"
+checksum = "dcfe9860eda3e251eddf26873e2fb81625606e9a0c4151b9364fc0e0e814c33e"
 dependencies = [
  "aster_acme",
  "aster_acme_cli_storage",
@@ -5891,9 +5891,9 @@ dependencies = [
 
 [[package]]
 name = "wind-base"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "473848206a32f0de141fc5d97be4eb422d1c55325a193fbd56ef5680e7b5c939"
+checksum = "cb2bd98f87fc522de4e27d46688af1c5df3c1720d4d0dfd8965cde02f278d4d0"
 dependencies = [
  "bytes",
  "eyre",
@@ -5908,9 +5908,9 @@ dependencies = [
 
 [[package]]
 name = "wind-core"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6958b7c2a6682762c22521f040f694c1e6e61c1dfcd624b41a97fd592fc18e2b"
+checksum = "077210ddded7d4f7fa7d87129cec0ff5195f7462e5190f6186cb7afa0d543ef0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5944,9 +5944,9 @@ dependencies = [
 
 [[package]]
 name = "wind-dns"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c26689c9b21b17968437323c17917127f9993e93ea29009942ad42031349bb91"
+checksum = "1df61fbeeac83a14c05b42a3f5d33629dd9722e6d93b48ac8dcf5cf6bea1fbcf"
 dependencies = [
  "educe",
  "eyre",
@@ -5958,9 +5958,9 @@ dependencies = [
 
 [[package]]
 name = "wind-geodata"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16ad0cc2a17bdc092872ea6d516f46f4a54b0d9ce48e5553061830d1d4fb9a97"
+checksum = "b095399b106470460a3f8849c8097462b14a28a44255c6fb757f770631261dc2"
 dependencies = [
  "arrayvec",
  "geosite-rs",
@@ -5980,9 +5980,9 @@ dependencies = [
 
 [[package]]
 name = "wind-quic"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2281e29444a93ccfda498561c0cb12781c8a7f691cd1f917cc37049acb8373c5"
+checksum = "437ec878bdd3350e0fe5f09428cd011ff1ab4318efedd3236922b853d992b6ec"
 dependencies = [
  "arc-swap",
  "aws-lc-rs",
@@ -6095,9 +6095,9 @@ dependencies = [
 
 [[package]]
 name = "wind-rule"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69498e5edb3e62ba6672ae538c74ae92687d2285886e7622e8a33a47fb27c6be"
+checksum = "c7410552f7f8396fa61c0d02f24b6f2aede3057b7dd8f3957bc0d3665ca41113"
 dependencies = [
  "ipnet",
  "regex",
@@ -6141,9 +6141,9 @@ dependencies = [
 
 [[package]]
 name = "wind-sniff"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d5f5e843d7ece0a2e4c0505f2906c6783850d21f7cd08dd9f38a1900cb2f589"
+checksum = "9953a5a52a53d4dfbe950126482d7f4da46ab23e0914bf7d9cd76bc3bf12b276"
 dependencies = [
  "bytes",
  "eyre",
@@ -6158,9 +6158,9 @@ dependencies = [
 
 [[package]]
 name = "wind-socks"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7747c0a7295138a8c0d1b5977145d4e2bc1ad21be55822030ae9bc1ed3df096"
+checksum = "d7313b8b046a945b6e223987fff23e73fc858aa30b621c9ed01648cecf264fb9"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6220,9 +6220,9 @@ dependencies = [
 
 [[package]]
 name = "wind-tuic"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3586d110e6eb243feec32abed959f980eadb3e0fe23e877cfb3ca2c2f0f14ca3"
+checksum = "792b9dd855a2e468c217b29d77a56bf15b741c68c6d378ecb5757b27308edf66"
 dependencies = [
  "arc-swap",
  "async-trait",

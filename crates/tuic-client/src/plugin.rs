@@ -22,8 +22,9 @@ use wind_core::{
 	udp::{DatagramReceiver, UdpStream},
 };
 use wind_socks::inbound::{SocksInbound, SocksInboundOpt};
-use wind_tuic::quinn::outbound::{
-	PeerResolver, QuinnTransportOptions, ReconnectConfig, TuicOutbound, TuicOutboundOpts, UdpSocketFactory,
+use wind_tuic::{
+	client::PeerResolver,
+	quinn::outbound::{QuinnTransportOptions, ReconnectConfig, TuicOutbound, TuicOutboundOpts, UdpSocketFactory},
 };
 
 use crate::{
@@ -433,13 +434,18 @@ async fn dial_quinn(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Establis
 /// in the quiche TLS settings, so configuration validation rejects them.
 #[cfg(not(target_arch = "loongarch64"))]
 async fn dial_quiche(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<EstablishedRelay> {
+	let path = RelayPath::prepare(ctx, &relay).await?;
+	connect_quiche(path, relay).await
+}
+
+#[cfg(not(target_arch = "loongarch64"))]
+async fn connect_quiche(path: RelayPath, relay: Relay) -> eyre::Result<EstablishedRelay> {
 	use wind_tuic::quiche::{
 		ConnectionOpts, ReconnectConfig as QuicheReconnect, TuicheOutboundOpts, UdpRelayMode as QuicheUdpRelayMode,
 	};
 
 	use crate::utils::UdpRelayMode;
 
-	let path = RelayPath::prepare(ctx, &relay).await?;
 	let sni = server_name(&relay);
 
 	let connection = ConnectionOpts {
@@ -482,7 +488,8 @@ async fn dial_quiche(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Establi
 
 	path.connect(relay.timeout, relay.disable_heartbeat, |ctx, socket_factory| async move {
 		let outbound =
-			TuicheOutbound::new_with_socket_factory_and_pq(ctx, opts, socket_factory, relay.prefer_post_quantum).await?;
+			TuicheOutbound::new_with_peer_resolver(ctx, opts, socket_factory, relay.prefer_post_quantum, peer_resolver(&relay))
+				.await?;
 		Ok(ConnectedRelay::Quiche(Box::new(outbound)))
 	})
 	.await
@@ -806,7 +813,62 @@ mod tests {
 		relay.ip = None;
 		relay.proxy = Some(Default::default());
 		assert!(peer_resolver(&relay).is_none());
+		relay.proxy = None;
+		relay.sni = Some("localhost".into());
+		for literal in ["127.0.0.1", "::1", "[::1]"] {
+			relay.server.0 = literal.into();
+			assert!(peer_resolver(&relay).is_none());
+		}
 		Ok(())
+	}
+
+	#[cfg(not(target_arch = "loongarch64"))]
+	#[tokio::test]
+	async fn quiche_reconnect_resolves_the_relay_after_the_prepared_first_dial() -> eyre::Result<()> {
+		async fn accept(server: &quinn::Endpoint) -> eyre::Result<quinn::Connection> {
+			let conn = server.accept().await.ok_or_else(|| eyre::eyre!("listener closed"))?.await?;
+			let auth = conn.accept_uni().await?.read_to_end(50).await?;
+			eyre::ensure!(auth.len() == 50 && auth.starts_with(&[5, 0]), "expected Authenticate");
+			Ok(conn)
+		}
+
+		install_crypto_provider();
+		let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+		let mut tls = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(
+			vec![cert.cert.der().clone()],
+			rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+		)?;
+		tls.alpn_protocols = vec![b"h3".to_vec()];
+		let config = quinn::ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(tls)?));
+		let first = quinn::Endpoint::server(config.clone(), "127.0.0.1:0".parse()?)?;
+		let second = quinn::Endpoint::server(config, "127.0.0.1:0".parse()?)?;
+		let owner = AppHandle::new();
+		// Supply a distinct initial peer so a missing resolver cannot pass by redialing the same socket.
+		let path = RelayPath::Direct {
+			ctx: owner.context(),
+			peer: first.local_addr()?,
+		};
+		let relay = Relay {
+			backend_mode: BackendMode::Quiche,
+			server: ("localhost".into(), second.local_addr()?.port()),
+			ipstack_prefer: crate::utils::StackPrefer::V4only,
+			sni: Some("tls.invalid".into()),
+			skip_cert_verify: true,
+			..Default::default()
+		};
+		let result = tokio::time::timeout(Duration::from_secs(10), async {
+			let (_client, original) = tokio::try_join!(connect_quiche(path, relay), accept(&first))?;
+			original.close(0u32.into(), b"rotate");
+			tokio::select! {
+				_ = first.accept() => eyre::bail!("redial reused the initial peer"),
+				result = accept(&second) => { result?; }
+			}
+			eyre::Ok(())
+		})
+		.await;
+		owner.cancel();
+		tokio::time::timeout(Duration::from_secs(5), owner.wait()).await?;
+		result?
 	}
 
 	#[tokio::test]
