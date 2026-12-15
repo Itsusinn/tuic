@@ -7,7 +7,7 @@ use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt},
 	time::timeout,
 };
-use tuic_server::ServerGuard;
+use tuic_server::{ServerGuard, config::BackendMode};
 use uuid::Uuid;
 use wind_core::types::TargetAddr;
 use wind_quic::{QuicSendStream as _, quinn::QuinnConnection};
@@ -25,6 +25,10 @@ struct Harness {
 
 impl Harness {
 	async fn new(maximum: usize, restful: bool) -> eyre::Result<Self> {
+		Self::with_backend(BackendMode::Quinn, maximum, restful).await
+	}
+
+	async fn with_backend(backend: BackendMode, maximum: usize, restful: bool) -> eyre::Result<Self> {
 		let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 		let cert_dir = tempfile::tempdir()?;
 		let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
@@ -39,6 +43,7 @@ impl Harness {
 			users: HashMap::from([(user, password.clone())]),
 			..Default::default()
 		};
+		cfg.backend.mode = backend;
 		cfg.tls.certificate = certificate;
 		cfg.tls.private_key = private_key;
 		cfg.tls.alpn = vec!["h3".into()];
@@ -74,14 +79,25 @@ impl Harness {
 		Ok(connection)
 	}
 
-	async fn wait_online(&self, expected: u64) -> eyre::Result<()> {
+	async fn wait_online(&self, expected: usize) -> eyre::Result<()> {
 		let api = self.server.restful_addr.ok_or_else(|| eyre::eyre!("missing RESTful API"))?;
 		let client = reqwest::Client::new();
+		let expected_peers = vec![self.endpoint.local_addr()?; expected];
 		timeout(TIMEOUT, async {
 			loop {
-				let body = client.get(format!("http://{api}/online")).send().await?.text().await?;
-				let body: serde_json::Value = serde_json::from_str(&body)?;
-				if body[self.user.to_string()].as_u64().unwrap_or(0) == expected {
+				let online = client.get(format!("http://{api}/online")).send().await?.error_for_status()?;
+				let counts: HashMap<Uuid, usize> = serde_json::from_str(&online.text().await?)?;
+				// A kick can clear the active registry before the connection finishes
+				// draining and releases its quota and tracker permits.
+				let detail = client
+					.get(format!("http://{api}/detailed_online"))
+					.send()
+					.await?
+					.error_for_status()?;
+				let peers: HashMap<Uuid, Vec<SocketAddr>> = serde_json::from_str(&detail.text().await?)?;
+				if counts.get(&self.user).copied().unwrap_or_default() == expected
+					&& peers.get(&self.user).map(Vec::as_slice).unwrap_or_default() == expected_peers
+				{
 					return Ok::<_, eyre::Report>(());
 				}
 				tokio::time::sleep(Duration::from_millis(10)).await;
@@ -142,7 +158,14 @@ async fn configured_connection_limit_rejects_excess_and_releases_on_disconnect()
 
 #[tokio::test]
 async fn configured_connection_limit_works_without_restful_listener() -> eyre::Result<()> {
-	let harness = Harness::new(1, false).await?;
+	check_limit_without_restful(BackendMode::Quinn).await?;
+	#[cfg(not(target_arch = "loongarch64"))]
+	check_limit_without_restful(BackendMode::Quiche).await?;
+	Ok(())
+}
+
+async fn check_limit_without_restful(backend: BackendMode) -> eyre::Result<()> {
+	let mut harness = Harness::with_backend(backend, 1, false).await?;
 	assert!(harness.server.restful_addr.is_none());
 	let first = harness.authenticate().await?;
 	assert_admitted(&first).await?;
@@ -150,7 +173,37 @@ async fn configured_connection_limit_works_without_restful_listener() -> eyre::R
 	let error = timeout(TIMEOUT, rejected.closed()).await?;
 	assert!(matches!(error, quinn::ConnectionError::ApplicationClosed(ref close) if close.reason == b"rejected"[..]));
 	assert_admitted(&first).await?;
-	Ok(())
+	first.close(0u32.into(), b"done");
+	harness.server.shutdown_result().await
+}
+
+#[cfg(not(target_arch = "loongarch64"))]
+#[tokio::test]
+async fn quiche_management_tracks_and_kicks_the_admitted_connection() -> eyre::Result<()> {
+	let mut harness = Harness::with_backend(BackendMode::Quiche, 1, true).await?;
+	let first = harness.authenticate().await?;
+	assert_admitted(&first).await?;
+	harness.wait_online(1).await?;
+	let api = harness
+		.server
+		.restful_addr
+		.ok_or_else(|| eyre::eyre!("missing RESTful API"))?;
+	let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+	let kick = client
+		.post(format!("http://{api}/kick"))
+		.header("content-type", "application/json")
+		.body(serde_json::to_string(&[harness.user])?)
+		.send()
+		.await?
+		.error_for_status()?;
+	let result: serde_json::Value = serde_json::from_str(&kick.text().await?)?;
+	assert_eq!(result["kicked"], 1);
+	timeout(TIMEOUT, first.closed()).await?;
+	harness.wait_online(0).await?;
+	let replacement = harness.authenticate().await?;
+	assert_admitted(&replacement).await?;
+	replacement.close(0u32.into(), b"done");
+	harness.server.shutdown_result().await
 }
 
 #[tokio::test]

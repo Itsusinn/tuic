@@ -1,23 +1,22 @@
 //! Wind framework [`Plugin`] for the TUIC server.
 //!
-//! Assembles DNS resolver, geo-database, router, outbound handlers, auth,
-//! connection tracking, traffic stats, and the TUIC inbound into a single
-//! composable [`wind_core::App`] via [`wind_core::App`].
+//! Register guarded routes and connection hooks before the TUIC listener.
+//! Only a prepared inbound can start the optional management API.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use eyre::Context;
 use tokio::sync::watch;
-use wind_acme;
-use wind_core::{ActiveConnections, AppContext, InboundHooks, Plugin, Startup, StatsCollector, utils::StackPrefer};
+use wind_core::{ActiveConnections, AppContext, Plugin, Startup, StatsCollector, rule::Rule, utils::StackPrefer};
 use wind_tuic::{
 	StaticTuicAuth,
 	quinn::inbound::{TlsProvider, TuicInbound, TuicInboundOpts},
+	server::MasqueradeConfig,
 };
 
 use crate::{
 	Config,
-	config::{CertificateSource, GeoDataConfig, RuntimeBackend, RuntimeConfig, StartupConfig},
+	config::{CertificateSource, GeoDataConfig, OutboundRule, RuntimeBackend, RuntimeConfig, StartupConfig, TlsConfig},
 	connection_limit::PerUserConnectionLimit,
 	restful::{self, ConnectionTracker},
 	wind_adapter::{self, ServerInbound, ServerOutbound, ServerResolver, TuicRouter, load_cert_from_files},
@@ -59,6 +58,239 @@ impl TuicServerPlugin {
 	}
 }
 
+type Handler = crate::destination_guard::GuardedOutbound<ServerResolver, ServerOutbound<ServerResolver>>;
+type ServerStartup = Startup<TuicRouter, Handler>;
+
+impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
+	async fn build(self, app: &mut ServerStartup) -> eyre::Result<()> {
+		let RuntimeConfig { mut cfg, backend, rules } = self.cfg.into_runtime().await?;
+		install_routing(app, &mut cfg, rules).await?;
+		let (inbound, management) = install_connections(app, &mut cfg, self.bound_addr);
+
+		match backend {
+			RuntimeBackend::Quinn(source) => inbound.register_quinn(app, cfg, source).await?,
+			#[cfg(not(target_arch = "loongarch64"))]
+			RuntimeBackend::Quiche(source) => inbound.register_quiche(app, cfg, source).await?,
+		}
+
+		if let Some(management) = management {
+			management.spawn(&app.context(), self.restful_bound_addr);
+		}
+		Ok(())
+	}
+}
+
+fn build_resolver(cfg: &Config) -> eyre::Result<Arc<ServerResolver>> {
+	let resolver = match wind_dns::build(&cfg.dns)? {
+		Some(hickory) => {
+			tracing::info!("[dns] using {:?} resolver", cfg.dns.mode);
+			ServerResolver::Hickory(Box::new(hickory))
+		}
+		None => {
+			tracing::info!("[dns] using system resolver");
+			let prefer = cfg.outbound.default.ip_mode.unwrap_or(StackPrefer::V4first);
+			ServerResolver::System(wind_core::SystemResolver::new(prefer))
+		}
+	};
+	Ok(Arc::new(resolver))
+}
+
+async fn install_routing(app: &mut ServerStartup, cfg: &mut Config, rules: Vec<Rule>) -> eyre::Result<()> {
+	let resolver = build_resolver(cfg)?;
+	let geodata = load_geodata_blocking(std::mem::take(&mut cfg.geodata), &cfg.data_dir).await?;
+	let router = TuicRouter::from_rules(&cfg.security, rules, resolver.clone(), geodata.clone())?;
+	let sniffer = std::mem::take(&mut cfg.sniffer).build_with_geodata(geodata)?;
+	app.set_router(router);
+	app.set_tls_sniffer(sniffer);
+
+	// Wind uses the first registered outbound for the default action.
+	let guarded = |rule: &OutboundRule| {
+		wind_adapter::make_guarded_outbound_action(rule, resolver.clone(), cfg.stream_timeout, &cfg.security)
+	};
+	app.add_outbound("default", guarded(&cfg.outbound.default))?;
+	for (name, rule) in cfg.outbound.named.drain() {
+		app.add_outbound(name, guarded(&rule))?;
+	}
+	Ok(())
+}
+
+/// Resources transferred to exactly one backend's inbound factory.
+struct Inbound {
+	authenticator: Arc<StaticTuicAuth>,
+	active: Option<ActiveConnections>,
+	masquerade: Option<MasqueradeConfig>,
+	bound_addr: Option<watch::Sender<Option<SocketAddr>>>,
+}
+
+struct Management {
+	addr: SocketAddr,
+	state: restful::RestfulState,
+}
+
+fn install_connections(
+	app: &mut ServerStartup,
+	cfg: &mut Config,
+	bound_addr: Option<watch::Sender<Option<SocketAddr>>>,
+) -> (Inbound, Option<Management>) {
+	let authenticator = Arc::new(StaticTuicAuth::from_passwords(&cfg.users));
+	let stats = Arc::new(StatsCollector::new());
+	app.set_stats_collector(stats.clone());
+
+	// Admission is independent of REST and must precede the online tracker.
+	let maximum = cfg.restful.maximum_clients_per_user;
+	if maximum > 0 {
+		app.add_connection_hooks(Arc::new(PerUserConnectionLimit::new(maximum)));
+	}
+
+	let (active, management) = if cfg.restful.enabled {
+		let active = ActiveConnections::new();
+		let tracker = Arc::new(ConnectionTracker::new());
+		app.add_connection_hooks(tracker.clone());
+		let state = restful::RestfulState {
+			active: Arc::new(active.clone()),
+			stats: Some(stats),
+			tracker: Some(tracker),
+			secret: std::mem::take(&mut cfg.restful.secret),
+			users: std::mem::take(&mut cfg.users),
+		};
+		(
+			Some(active),
+			Some(Management {
+				addr: cfg.restful.addr,
+				state,
+			}),
+		)
+	} else {
+		((maximum > 0).then(ActiveConnections::new), None)
+	};
+
+	let inbound = Inbound {
+		authenticator,
+		active,
+		masquerade: cfg.masquerade.enabled.then(|| MasqueradeConfig {
+			upstream: std::mem::take(&mut cfg.masquerade.upstream),
+		}),
+		bound_addr,
+	};
+	(inbound, management)
+}
+
+impl Management {
+	fn spawn(self, ctx: &AppContext, bound_addr: Option<restful::RestfulAddrTx>) {
+		let cancel = ctx.child_token();
+		ctx.spawn(async move {
+			if let Err(e) = restful::serve(Arc::new(self.state), self.addr, cancel, bound_addr).await {
+				tracing::warn!("RESTful API server stopped: {e}");
+			}
+		});
+	}
+}
+
+impl Inbound {
+	async fn register_quinn(self, app: &mut ServerStartup, cfg: Config, source: CertificateSource) -> eyre::Result<()> {
+		let tls = quinn_tls(&app.context(), &cfg.tls, source, &cfg.data_dir).await?;
+		let quinn = cfg.backend.quinn;
+		app.add_inbound_with(move |hooks, ctx| {
+			let opts = TuicInboundOpts {
+				hooks,
+				active: self.active,
+				listen_addr: cfg.server,
+				tls,
+				alpn: cfg.tls.alpn,
+				authenticator: self.authenticator,
+				auth_timeout: cfg.auth_timeout,
+				max_idle_time: quinn.max_idle_time,
+				max_concurrent_bi_streams: 512,
+				max_concurrent_uni_streams: 512,
+				send_window: quinn.send_window,
+				receive_window: quinn.receive_window,
+				zero_rtt: cfg.zero_rtt_handshake,
+				early_auth: cfg.experimental.early_auth,
+				handshake_buffer: cfg.experimental.handshake_buffer,
+				fast_handshake_recovery: cfg.experimental.fast_handshake_recovery,
+				handshake_copy: cfg.experimental.handshake_copy,
+				handshake_copy_delay: cfg.experimental.handshake_copy_delay,
+				initial_mtu: quinn.initial_mtu,
+				min_mtu: quinn.min_mtu,
+				gso: quinn.gso,
+				congestion_control: quinn.congestion_control.controller,
+				initial_window: quinn.congestion_control.initial_window,
+				masquerade: self.masquerade,
+				bound_addr: self.bound_addr,
+				..Default::default()
+			};
+			ServerInbound::Tuic(
+				TuicInbound::new(ctx, opts)
+					.with_prefer_post_quantum(cfg.security.prefer_post_quantum)
+					.with_pmtu(quinn.pmtu)
+					.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
+			)
+		});
+		Ok(())
+	}
+
+	#[cfg(not(target_arch = "loongarch64"))]
+	async fn register_quiche(self, app: &mut ServerStartup, cfg: Config, source: CertificateSource) -> eyre::Result<()> {
+		use wind_tuic::quiche::TuicheInbound;
+
+		use crate::quiche_tls::StagedQuicheTls;
+
+		let opts = quiche_connection_opts(&cfg);
+		let staged = StagedQuicheTls::prepare(&cfg.tls, source).await?;
+		let (certificate, private_key, store) = staged.activate(&app.context());
+		app.add_inbound_with(move |hooks, ctx| {
+			ServerInbound::Tuiche(
+				TuicheInbound::new(
+					cfg.server,
+					self.authenticator,
+					opts,
+					certificate,
+					private_key,
+					store,
+					ctx.child_token(),
+					self.masquerade,
+					hooks,
+					self.active,
+					"tuic".into(),
+					self.bound_addr,
+				)
+				.with_prefer_post_quantum(cfg.security.prefer_post_quantum)
+				.with_auth_timeout(cfg.auth_timeout)
+				.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
+			)
+		});
+		Ok(())
+	}
+}
+
+async fn quinn_tls(ctx: &AppContext, tls: &TlsConfig, source: CertificateSource, data_dir: &Path) -> eyre::Result<TlsProvider> {
+	let hostname = &tls.hostname;
+	let (certificate, private_key) = match source {
+		CertificateSource::Acme => {
+			let (resolver, _cert_rx) =
+				wind_acme::start_acme_with_cert(ctx.child_token(), hostname, &tls.acme_email, data_dir, !tls.acme_staging)
+					.await
+					.inspect_err(|e| {
+						tracing::error!("[acme] failed to start ACME for {hostname}: {e:#}");
+					})?;
+			tracing::info!("[acme] certificate resolver ready for {hostname}");
+			return Ok(TlsProvider::Resolver(resolver));
+		}
+		CertificateSource::SelfSigned => generate_self_signed(hostname).context("self-signed cert generation")?,
+		CertificateSource::Files => load_cert_from_files(&tls.certificate, &tls.private_key).with_context(|| {
+			format!(
+				"loading TLS cert/key from {} / {}",
+				tls.certificate.display(),
+				tls.private_key.display()
+			)
+		})?,
+	};
+	Ok(TlsProvider::Files {
+		certificate,
+		private_key,
+	})
+}
+
 #[cfg(not(target_arch = "loongarch64"))]
 pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::ConnectionOpts {
 	let quiche = &cfg.backend.quiche;
@@ -84,222 +316,6 @@ pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::Connect
 	}
 }
 
-type Handler = crate::destination_guard::GuardedOutbound<ServerResolver, ServerOutbound<ServerResolver>>;
-
-impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
-	async fn build(self, app: &mut Startup<TuicRouter, Handler>) -> eyre::Result<()> {
-		let RuntimeConfig { mut cfg, backend, rules } = self.cfg.into_runtime().await?;
-
-		// DNS resolver
-		let default_ip_mode = cfg.outbound.default.ip_mode.unwrap_or(StackPrefer::V4first);
-		let resolver = match wind_dns::build(&cfg.dns)? {
-			Some(hickory) => {
-				tracing::info!("[dns] using {:?} resolver", cfg.dns.mode);
-				Arc::new(ServerResolver::Hickory(Box::new(hickory)))
-			}
-			None => {
-				tracing::info!("[dns] using system resolver");
-				Arc::new(ServerResolver::System(wind_core::SystemResolver::new(default_ip_mode)))
-			}
-		};
-
-		// Geo data (blocking io: decode + mmap), off the runtime worker threads
-		// so a large database cannot stall every other task sharing them.
-		let geodata = load_geodata_blocking(cfg.geodata.clone(), cfg.data_dir.clone()).await?;
-
-		// Router
-		let router = TuicRouter::from_rules(&cfg.security, rules, resolver.clone(), geodata.clone())?;
-		let sniffer = std::mem::take(&mut cfg.sniffer).build_with_geodata(geodata.clone())?;
-		app.set_router(router);
-		app.set_tls_sniffer(sniffer);
-
-		// Outbound handlers
-		let stream_timeout = cfg.stream_timeout;
-		app.add_outbound(
-			"default",
-			wind_adapter::make_guarded_outbound_action(&cfg.outbound.default, resolver.clone(), stream_timeout, &cfg.security),
-		)?;
-		for (name, rule) in std::mem::take(&mut cfg.outbound.named) {
-			let handler = wind_adapter::make_guarded_outbound_action(&rule, resolver.clone(), stream_timeout, &cfg.security);
-			app.add_outbound(name, handler)?;
-		}
-
-		// TUIC auth
-		let authenticator = Arc::new(StaticTuicAuth::from_passwords(&cfg.users));
-
-		// Hooks: stats + connection tracking + active registry
-		let stats = Arc::new(StatsCollector::new());
-		app.set_stats_collector(stats.clone());
-		let maximum = cfg.restful.maximum_clients_per_user;
-		if maximum > 0 {
-			app.add_connection_hooks(Arc::new(PerUserConnectionLimit::new(maximum)));
-		}
-
-		// The management handlers read the same resources that the inbound updates.
-		// The admission hook runs before the online tracker sees an authenticated user.
-		let (active_for_inbound, management) = if cfg.restful.enabled {
-			let active = ActiveConnections::new();
-			let tracker = Arc::new(ConnectionTracker::new());
-			app.add_connection_hooks(tracker.clone());
-			let state = restful::RestfulState {
-				active: Arc::new(active.clone()),
-				stats: Some(stats),
-				tracker: Some(tracker),
-				secret: cfg.restful.secret.clone(),
-				users: cfg.users.clone(),
-			};
-			(Some(active), Some((cfg.restful.addr, Arc::new(state))))
-		} else {
-			((maximum > 0).then(ActiveConnections::new), None)
-		};
-		let server = cfg.server;
-		let auth_timeout = cfg.auth_timeout;
-		let zero_rtt = cfg.zero_rtt_handshake;
-		let prefer_post_quantum = cfg.security.prefer_post_quantum;
-		let bound_addr = self.bound_addr;
-
-		// Inbound factory
-		match backend {
-			RuntimeBackend::Quinn(source) => {
-				let quinn = cfg.backend.quinn.clone();
-				let hostname = cfg.tls.hostname.clone();
-				let cert_path = cfg.tls.certificate.clone();
-				let key_path = cfg.tls.private_key.clone();
-				let alpn = cfg.tls.alpn.clone();
-				let acme_staging = cfg.tls.acme_staging;
-				let acme_email = cfg.tls.acme_email.clone();
-				let masquerade_enabled = cfg.masquerade.enabled;
-				let masquerade_upstream = cfg.masquerade.upstream.clone();
-
-				let tls_provider = match source {
-					CertificateSource::Acme => {
-						let (resolver, _cert_rx) = wind_acme::start_acme_with_cert(
-							app.context().child_token(),
-							&hostname,
-							&acme_email,
-							&cfg.data_dir,
-							!acme_staging,
-						)
-						.await
-						.inspect_err(|e| {
-							tracing::error!("[acme] failed to start ACME for {hostname}: {e:#}");
-						})?;
-						tracing::info!("[acme] certificate resolver ready for {hostname}");
-						TlsProvider::Resolver(resolver)
-					}
-					CertificateSource::SelfSigned => {
-						let (certificate, private_key) =
-							generate_self_signed(&hostname).context("self-signed cert generation")?;
-						TlsProvider::Files {
-							certificate,
-							private_key,
-						}
-					}
-					CertificateSource::Files => {
-						let (certificate, private_key) = load_cert_from_files(&cert_path, &key_path).with_context(|| {
-							format!("loading TLS cert/key from {} / {}", cert_path.display(), key_path.display())
-						})?;
-						TlsProvider::Files {
-							certificate,
-							private_key,
-						}
-					}
-				};
-
-				app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
-					let opts = TuicInboundOpts {
-						hooks,
-						active: active_for_inbound,
-						listen_addr: server,
-						tls: tls_provider.clone(),
-						alpn,
-						authenticator,
-						auth_timeout,
-						max_idle_time: quinn.max_idle_time,
-						max_concurrent_bi_streams: 512,
-						max_concurrent_uni_streams: 512,
-						send_window: quinn.send_window,
-						receive_window: quinn.receive_window,
-						zero_rtt,
-						early_auth: cfg.experimental.early_auth,
-						handshake_buffer: cfg.experimental.handshake_buffer,
-						fast_handshake_recovery: cfg.experimental.fast_handshake_recovery,
-						handshake_copy: cfg.experimental.handshake_copy,
-						handshake_copy_delay: cfg.experimental.handshake_copy_delay,
-						initial_mtu: quinn.initial_mtu,
-						min_mtu: quinn.min_mtu,
-						gso: quinn.gso,
-						congestion_control: quinn.congestion_control.controller,
-						initial_window: quinn.congestion_control.initial_window,
-						masquerade: masquerade_enabled.then_some(wind_tuic::server::MasqueradeConfig {
-							upstream: masquerade_upstream,
-						}),
-						bound_addr: bound_addr.clone(),
-						..Default::default()
-					};
-					ServerInbound::Tuic(
-						TuicInbound::new(ctx, opts)
-							.with_prefer_post_quantum(prefer_post_quantum)
-							.with_pmtu(quinn.pmtu)
-							.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
-					)
-				});
-			}
-			#[cfg(not(target_arch = "loongarch64"))]
-			RuntimeBackend::Quiche(source) => {
-				use wind_tuic::quiche::TuicheInbound;
-
-				use crate::quiche_tls::StagedQuicheTls;
-
-				let opts = quiche_connection_opts(&cfg);
-				let masquerade_enabled = cfg.masquerade.enabled;
-				let masquerade_upstream = cfg.masquerade.upstream.clone();
-
-				let staged = StagedQuicheTls::prepare(&cfg.tls, source).await?;
-				let (quiche_cert_path_s, quiche_key_path_s, cert_store) = staged.activate(&app.context());
-
-				app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
-					let cancel = ctx.child_token();
-					ServerInbound::Tuiche(
-						TuicheInbound::new(
-							server,
-							authenticator,
-							opts,
-							quiche_cert_path_s,
-							quiche_key_path_s,
-							cert_store,
-							cancel,
-							masquerade_enabled.then_some(wind_tuic::server::MasqueradeConfig {
-								upstream: masquerade_upstream,
-							}),
-							hooks,
-							active_for_inbound,
-							"tuic".into(),
-							bound_addr.clone(),
-						)
-						.with_prefer_post_quantum(prefer_post_quantum)
-						.with_auth_timeout(auth_timeout)
-						.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
-					)
-				});
-			}
-		}
-
-		// RESTful API (spawned as a background task)
-		if let Some((rf_addr, rf_state)) = management {
-			let rf_cancel = app.context().child_token();
-			let restful_bound_addr = self.restful_bound_addr;
-			app.context().spawn(async move {
-				if let Err(e) = restful::serve(rf_state, rf_addr, rf_cancel, restful_bound_addr).await {
-					tracing::warn!("RESTful API server stopped: {e}");
-				}
-			});
-		}
-
-		Ok(())
-	}
-}
-
 // Geo-data loading (blocking)
 
 /// Decode the configured GeoIP/GeoSite databases and open the resulting cache.
@@ -312,21 +328,18 @@ impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
 /// server during a config reload).
 ///
 /// Configured databases must load successfully before any listener starts.
-async fn load_geodata_blocking(
-	cfg: GeoDataConfig,
-	data_dir: std::path::PathBuf,
-) -> eyre::Result<Option<Arc<wind_geodata::GeoData>>> {
+async fn load_geodata_blocking(cfg: GeoDataConfig, data_dir: &Path) -> eyre::Result<Option<Arc<wind_geodata::GeoData>>> {
 	let (geosite_path, geoip_path) = match (cfg.geosite, cfg.geoip) {
 		(None, None) => return Ok(None),
 		(Some(site), Some(ip)) => (site, ip),
 		_ => eyre::bail!("geodata requires both geosite and geoip paths"),
 	};
+	let cache_path = data_dir.join("geodata.cache");
 	tokio::task::spawn_blocking(move || {
 		let geosite_bytes =
 			std::fs::read(&geosite_path).with_context(|| format!("read geosite database {}", geosite_path.display()))?;
 		let geoip_bytes =
 			std::fs::read(&geoip_path).with_context(|| format!("read geoip database {}", geoip_path.display()))?;
-		let cache_path = data_dir.join("geodata.cache");
 		let geo =
 			wind_geodata::GeoData::build_and_open(&geosite_bytes, &geoip_bytes, &cache_path).context("build geodata cache")?;
 		tracing::info!(
@@ -477,11 +490,7 @@ mod geodata_load_tests {
 	async fn configured_geodata_failures_are_fatal() -> eyre::Result<()> {
 		let dir = tempfile::tempdir()?;
 		let missing = dir.path().join("missing.dat");
-		assert!(
-			load_geodata_blocking(GeoDataConfig::default(), dir.path().into())
-				.await?
-				.is_none()
-		);
+		assert!(load_geodata_blocking(GeoDataConfig::default(), dir.path()).await?.is_none());
 		for cfg in [
 			GeoDataConfig {
 				geosite: Some(missing.clone()),
@@ -492,7 +501,7 @@ mod geodata_load_tests {
 				geoip: Some(missing.clone()),
 			},
 		] {
-			assert!(load_geodata_blocking(cfg, dir.path().into()).await.is_err());
+			assert!(load_geodata_blocking(cfg, dir.path()).await.is_err());
 		}
 		std::fs::write(&missing, [255, 255])?;
 		assert!(
@@ -501,7 +510,7 @@ mod geodata_load_tests {
 					geosite: Some(missing.clone()),
 					geoip: Some(missing)
 				},
-				dir.path().into()
+				dir.path()
 			)
 			.await
 			.is_err()
@@ -513,8 +522,8 @@ mod geodata_load_tests {
 	fn geodata_is_decoded_off_the_runtime_thread() {
 		capture_geodata_events();
 		let dir = tempfile::tempdir().unwrap();
-		let cache_dir = dir.path().to_path_buf();
-		let cfg = write_fixture(&cache_dir);
+		let cache_dir = dir.path();
+		let cfg = write_fixture(cache_dir);
 
 		// A current-thread runtime is the strictest case: the build future and
 		// every other task share exactly one thread, and an inline decode would
