@@ -29,7 +29,7 @@ async fn missing_certificate_file_fails_before_dialing() -> eyre::Result<()> {
 		sni: Some("expected.test".into()),
 		..Default::default()
 	};
-	let result = tuic_client::plugin::build_quinn_outbound(std::sync::Arc::new(wind_core::AppContext::default()), relay).await;
+	let result = tuic_client::plugin::build_quinn_outbound(wind_core::AppHandle::new().context(), relay).await;
 	match result {
 		Ok(_) => eyre::bail!("a missing `[tls] certificates` file must fail the outbound build"),
 		Err(err) => {

@@ -6,11 +6,8 @@ use std::{
 	time::Duration,
 };
 
-use async_trait::async_trait;
 use wind_base::tunnel::TunnelUdpInbound;
-use wind_core::{
-	AppContext, Dispatcher, FlowContext, Outbound, RunningInbound, tcp::AbstractTcpStream, types::TargetAddr, udp::UdpStream,
-};
+use wind_core::{App, AppContext, AppHandle, types::TargetAddr};
 use wind_socks::{
 	action::{SocksOutbound, SocksOutboundOpts},
 	udp_outbound::SocksUdpOptions,
@@ -29,15 +26,15 @@ pub(crate) struct ProxyChain {
 	pub peer_addr: SocketAddr,
 	pub socket_factory: UdpSocketFactory,
 	pub ctx: Arc<AppContext>,
-	_running: RunningInbound,
+	handle: AppHandle,
 }
 
 impl ProxyChain {
 	pub fn new(parent: &AppContext, relay: &Relay, proxy: &ProxyConfig) -> eyre::Result<Self> {
-		let ctx = Arc::new(AppContext {
-			tasks: parent.tasks.clone(),
-			token: parent.token.child_token(),
-		});
+		let app = App::new().set_router(ClientRouter);
+		let handle = app.handle();
+		let ctx = handle.context();
+		let cancel = ctx.child_token();
 		let host = proxy.server.0.trim_start_matches('[').trim_end_matches(']');
 		let addr = match host.parse::<IpAddr>() {
 			Ok(ip) => SocketAddr::new(ip, proxy.server.1).to_string(),
@@ -59,7 +56,7 @@ impl ProxyChain {
 				initial_backoff: relay.reconnect_initial_backoff,
 				max_backoff: relay.reconnect_max_backoff,
 			},
-			ctx.token.clone(),
+			cancel.clone(),
 		)?;
 		let host = relay.server.0.trim_start_matches('[').trim_end_matches(']');
 		let target = match relay.ip.or_else(|| host.parse().ok()) {
@@ -72,37 +69,36 @@ impl ProxyChain {
 		let peer_addr = socket.local_addr()?;
 		socket.connect(endpoint.local_addr()?)?;
 		let inbound =
-			TunnelUdpInbound::from_socket(socket, target, Duration::from_secs(60), ctx.token.clone())?.with_tag(TUNNEL_TAG);
-		let mut dispatcher = Dispatcher::new(ClientRouter).context(ctx.clone());
-		dispatcher.add_handler(SOCKS_TAG, Arc::new(outbound));
-		let dispatcher = dispatcher.with_outbound(SOCKS_TAG)?;
-		let running = RunningInbound::start(ctx.clone(), inbound, dispatcher);
+			TunnelUdpInbound::from_socket(socket, target, Duration::from_secs(60), cancel.clone())?.with_tag(TUNNEL_TAG);
+		// The tunnel can also be created lazily, after the main app is ready.
+		// Run it in its own scope so SOCKS EOF cancels only this relay.
+		let app = app
+			.add_outbound(SOCKS_TAG, Arc::new(outbound))
+			.add_inbound_with_outbound(SOCKS_TAG, move |_, _| inbound);
+		let parent_cancel = parent.child_token();
+		parent.spawn(async move {
+			let shutdown = async {
+				tokio::select! {
+					_ = parent_cancel.cancelled() => {},
+					_ = cancel.cancelled() => {},
+				}
+			};
+			if let Err(error) = app.run_until(shutdown).await {
+				tracing::warn!("upstream proxy tunnel stopped: {error:#}");
+			}
+		});
 		Ok(Self {
 			peer_addr,
 			socket_factory: Arc::new(move |_| endpoint.try_clone()),
 			ctx,
-			_running: running,
+			handle,
 		})
 	}
-
-	pub fn wrap(self, outbound: Arc<dyn Outbound>) -> Arc<dyn Outbound> {
-		Arc::new(ChainedOutbound { outbound, _chain: self })
-	}
 }
 
-struct ChainedOutbound {
-	outbound: Arc<dyn Outbound>,
-	_chain: ProxyChain,
-}
-
-#[async_trait]
-impl Outbound for ChainedOutbound {
-	async fn handle_tcp(&self, ctx: FlowContext, stream: Box<dyn AbstractTcpStream + 'static>) -> eyre::Result<()> {
-		self.outbound.handle_tcp(ctx, stream).await
-	}
-
-	async fn handle_udp(&self, ctx: FlowContext, stream: UdpStream) -> eyre::Result<()> {
-		self.outbound.handle_udp(ctx, stream).await
+impl Drop for ProxyChain {
+	fn drop(&mut self) {
+		self.handle.cancel();
 	}
 }
 

@@ -21,7 +21,7 @@ use tuic_tests::{
 	run_tcp_echo_server,
 };
 use uuid::Uuid;
-use wind_core::AppContext;
+use wind_core::AppHandle;
 use wind_tuic::quinn::outbound::TuicOutbound;
 
 /// Start a `tuic-server` (quinn or quiche) with the given auth/ALPN/ACL knobs.
@@ -60,7 +60,7 @@ async fn try_connect(
 	alpn: &[&str],
 ) -> eyre::Result<TuicOutbound> {
 	let opts = low_level_outbound_opts(server_port, uuid, password, skip_cert_verify, alpn);
-	let ctx = Arc::new(AppContext::default());
+	let ctx = AppHandle::new().context();
 	let connect = TuicOutbound::new(ctx, opts);
 	match timeout(Duration::from_secs(10), connect).await {
 		Ok(res) => res,

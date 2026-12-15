@@ -27,7 +27,7 @@ use tracing::warn;
 use uuid::Uuid;
 use wind_core::{
 	ActiveConnections, StatsCollector, UserId,
-	hooks::{ConnInfo, ConnectDecision, ConnectionHooks},
+	hooks::{ConnInfo, ConnectionHooks, ConnectionPermit},
 };
 
 /// Per-connection metadata stored by [`ConnectionTracker`].
@@ -51,7 +51,7 @@ struct ConnMeta {
 /// anything. Closing connections is [`ActiveConnections`]' job, reachable
 /// through [`KickConnections`] on the RESTful state.
 pub struct ConnectionTracker {
-	inner: DashMap<u64, ConnMeta>,
+	inner: Arc<DashMap<u64, ConnMeta>>,
 }
 
 impl Default for ConnectionTracker {
@@ -62,7 +62,7 @@ impl Default for ConnectionTracker {
 
 impl ConnectionTracker {
 	pub fn new() -> Self {
-		Self { inner: DashMap::new() }
+		Self { inner: Arc::default() }
 	}
 
 	/// Number of live connections for a given user.
@@ -104,7 +104,7 @@ impl ConnectionTracker {
 
 #[async_trait]
 impl ConnectionHooks for ConnectionTracker {
-	async fn on_connect(&self, info: &ConnInfo) -> ConnectDecision {
+	async fn on_connect(&self, info: &ConnInfo) -> Result<ConnectionPermit, String> {
 		self.inner.insert(
 			info.conn_id,
 			ConnMeta {
@@ -112,14 +112,18 @@ impl ConnectionHooks for ConnectionTracker {
 				remote: info.remote_addr,
 			},
 		);
-		ConnectDecision::Accept
+		let entries = self.inner.clone();
+		let id = info.conn_id;
+		Ok(ConnectionPermit::new(move || {
+			entries.remove(&id);
+		}))
 	}
 
-	async fn on_authenticated(&self, info: &ConnInfo, user: &UserId) -> ConnectDecision {
+	async fn on_authenticated(&self, info: &ConnInfo, user: &UserId) -> Result<ConnectionPermit, String> {
 		if let Some(mut entry) = self.inner.get_mut(&info.conn_id) {
 			entry.user = Some(user.clone());
 		}
-		ConnectDecision::Accept
+		Ok(ConnectionPermit::default())
 	}
 
 	async fn on_disconnect(&self, info: &ConnInfo, _user: Option<&UserId>) {
@@ -285,7 +289,7 @@ async fn kick_handler(
 	}
 	let mut kicked = 0;
 	for uuid in &users {
-		let uid = UserId::from(*uuid);
+		let uid = UserId::new(uuid.into_bytes());
 		kicked += state.active.kick_user(&uid);
 	}
 	(StatusCode::OK, Json(json!({"kicked": kicked})))
@@ -298,7 +302,7 @@ async fn online_handler(State(state): State<Arc<RestfulState>>, headers: HeaderM
 	}
 	let mut result = serde_json::Map::new();
 	for uuid in state.users.keys() {
-		let count = state.active.count_for(&UserId::from(*uuid));
+		let count = state.active.count_for(&UserId::new(uuid.into_bytes()));
 		if count > 0 {
 			result.insert(uuid.to_string(), json!(count));
 		}
@@ -321,7 +325,7 @@ async fn detailed_online_handler(State(state): State<Arc<RestfulState>>, headers
 	} else {
 		// Fallback: show counts only when tracker is disabled.
 		for uuid in state.users.keys() {
-			let count = state.active.count_for(&UserId::from(*uuid));
+			let count = state.active.count_for(&UserId::new(uuid.into_bytes()));
 			if count > 0 {
 				result.insert(uuid.to_string(), json!({"count": count}));
 			}
@@ -478,7 +482,7 @@ mod tests {
 		http::{Request, StatusCode},
 	};
 	use tower::ServiceExt;
-	use wind_core::hooks::{ConnInfo, ConnectDecision, Protocol};
+	use wind_core::hooks::{ConnInfo, Protocol};
 
 	use super::*;
 
@@ -514,9 +518,12 @@ mod tests {
 		let t = ConnectionTracker::new();
 		let info = make_conn_info(1, "127.0.0.1:1000".parse().unwrap());
 		let d = t.on_connect(&info).await;
-		assert!(matches!(d, ConnectDecision::Accept));
+		assert!(d.is_ok());
 		assert_eq!(t.len(), 1);
 		assert!(!t.is_empty());
+		// Cancellation can drop the permit without a disconnect callback.
+		drop(d);
+		assert!(t.is_empty());
 	}
 
 	#[tokio::test]
@@ -524,8 +531,8 @@ mod tests {
 		let t = ConnectionTracker::new();
 		let info = make_conn_info(1, "127.0.0.1:1000".parse().unwrap());
 		let user = UserId::from("alice");
-		t.on_connect(&info).await;
-		t.on_authenticated(&info, &user).await;
+		let _connect_info = t.on_connect(&info).await;
+		let _authenticated_info = t.on_authenticated(&info, &user).await;
 		assert_eq!(t.count_for(&user), 1);
 	}
 
@@ -533,7 +540,7 @@ mod tests {
 	async fn test_tracker_on_disconnect_removes_entry() {
 		let t = ConnectionTracker::new();
 		let info = make_conn_info(1, "127.0.0.1:2000".parse().unwrap());
-		t.on_connect(&info).await;
+		let _connect_info = t.on_connect(&info).await;
 		assert_eq!(t.len(), 1);
 		t.on_disconnect(&info, None).await;
 		assert_eq!(t.len(), 0);
@@ -545,13 +552,13 @@ mod tests {
 		let info = make_conn_info(1, "127.0.0.1:0".parse()?);
 		let empty = UserId::new(Vec::new());
 		let user = UserId::from("alice");
-		tracker.on_connect(&info).await;
+		let _connect_info = tracker.on_connect(&info).await;
 		assert_eq!(tracker.count_for(&empty), 1);
 		assert_eq!(tracker.count_for(&user), 0);
-		tracker.on_authenticated(&info, &user).await;
+		let _authenticated_info = tracker.on_authenticated(&info, &user).await;
 		assert_eq!(tracker.count_for(&empty), 0);
 		tracker.on_disconnect(&info, None).await;
-		tracker.on_authenticated(&info, &user).await;
+		let _authenticated_info = tracker.on_authenticated(&info, &user).await;
 		assert!(tracker.is_empty());
 		Ok(())
 	}
@@ -566,12 +573,12 @@ mod tests {
 		let info2 = make_conn_info(2, "127.0.0.1:2".parse().unwrap());
 		let info3 = make_conn_info(3, "127.0.0.1:3".parse().unwrap());
 
-		t.on_connect(&info1).await;
-		t.on_authenticated(&info1, &alice).await;
-		t.on_connect(&info2).await;
-		t.on_authenticated(&info2, &alice).await;
-		t.on_connect(&info3).await;
-		t.on_authenticated(&info3, &bob).await;
+		let _connect_info1 = t.on_connect(&info1).await;
+		let _authenticated_info1 = t.on_authenticated(&info1, &alice).await;
+		let _connect_info2 = t.on_connect(&info2).await;
+		let _authenticated_info2 = t.on_authenticated(&info2, &alice).await;
+		let _connect_info3 = t.on_connect(&info3).await;
+		let _authenticated_info3 = t.on_authenticated(&info3, &bob).await;
 
 		assert_eq!(t.count_for(&alice), 2);
 		assert_eq!(t.count_for(&bob), 1);
@@ -583,19 +590,19 @@ mod tests {
 		let t = ConnectionTracker::new();
 		let alice = Uuid::new_v4();
 		let bob = Uuid::new_v4();
-		let alice_uid = UserId::from(alice);
-		let bob_uid = UserId::from(bob);
+		let alice_uid = UserId::new(alice.into_bytes());
+		let bob_uid = UserId::new(bob.into_bytes());
 
 		let info1 = make_conn_info(1, "10.0.0.1:443".parse().unwrap());
 		let info2 = make_conn_info(2, "10.0.0.2:443".parse().unwrap());
 		let info3 = make_conn_info(3, "192.168.1.1:80".parse().unwrap());
 
-		t.on_connect(&info1).await;
-		t.on_authenticated(&info1, &alice_uid).await;
-		t.on_connect(&info2).await;
-		t.on_authenticated(&info2, &alice_uid).await;
-		t.on_connect(&info3).await;
-		t.on_authenticated(&info3, &bob_uid).await;
+		let _connect_info1 = t.on_connect(&info1).await;
+		let _authenticated_info1 = t.on_authenticated(&info1, &alice_uid).await;
+		let _connect_info2 = t.on_connect(&info2).await;
+		let _authenticated_info2 = t.on_authenticated(&info2, &alice_uid).await;
+		let _connect_info3 = t.on_connect(&info3).await;
+		let _authenticated_info3 = t.on_authenticated(&info3, &bob_uid).await;
 
 		let mut uuid_lookup = HashMap::new();
 		uuid_lookup.insert(alice, "alice".to_string());
@@ -687,7 +694,7 @@ mod tests {
 		let v: Value = serde_json::from_slice(&body).unwrap();
 		// The reported count is the registry's, not the tracker's.
 		assert_eq!(v, json!({"kicked": 7}));
-		assert_eq!(registry.kicked.lock().unwrap().as_slice(), [UserId::from(target)]);
+		assert_eq!(registry.kicked.lock().unwrap().as_slice(), [UserId::new(target.into_bytes())]);
 	}
 
 	// Auth tests
@@ -905,10 +912,10 @@ mod tests {
 	async fn test_detailed_online_handler_with_tracker() {
 		let uuid = Uuid::nil();
 		let tracker = Arc::new(ConnectionTracker::new());
-		let user = UserId::from(uuid);
+		let user = UserId::new(uuid.into_bytes());
 		let info = make_conn_info(1, "10.0.0.1:443".parse().unwrap());
-		tracker.on_connect(&info).await;
-		tracker.on_authenticated(&info, &user).await;
+		let _connect_info = tracker.on_connect(&info).await;
+		let _authenticated_info = tracker.on_authenticated(&info, &user).await;
 
 		let state = {
 			let mut users = HashMap::new();

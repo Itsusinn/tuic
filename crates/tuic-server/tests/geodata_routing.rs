@@ -9,7 +9,7 @@ use std::{net::Ipv4Addr, sync::Arc};
 use geosite_rs::{Cidr, GeoIp, GeoIpList, GeoSiteList, encode_geoip, encode_geosite};
 use wind_acl::AclEngine;
 use wind_core::{
-	FlowContext, RouteAction, Router,
+	FlowContext, RouteAction, RouteRequest, Router,
 	hooks::Protocol,
 	rule::{NetworkType, Rule},
 	types::TargetAddr,
@@ -65,14 +65,22 @@ async fn geoip_rule_routes_through_the_server_engine() {
 		.unwrap();
 
 	// 1.2.3.4 is in the CN block → rejected.
-	let cn = engine.route(&fc(&ipv4("1.2.3.4", 443))).await.unwrap();
+	let cn = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("1.2.3.4", 443))))
+		.await
+		.unwrap()
+		.action;
 	assert!(
 		matches!(cn, RouteAction::Reject(_)),
 		"CN IP should be rejected by GEOIP,CN,reject"
 	);
 
 	// 9.9.9.9 is outside CN → falls through to the default outbound.
-	let other = engine.route(&fc(&ipv4("9.9.9.9", 443))).await.unwrap();
+	let other = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("9.9.9.9", 443))))
+		.await
+		.unwrap()
+		.action;
 	assert!(
 		matches!(other, RouteAction::Forward(o) if o == "direct"),
 		"non-CN IP should reach the default outbound"
@@ -89,7 +97,11 @@ async fn geoip_rule_is_noop_without_geodata() {
 		.build()
 		.unwrap();
 
-	let cn = engine.route(&fc(&ipv4("1.2.3.4", 443))).await.unwrap();
+	let cn = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("1.2.3.4", 443))))
+		.await
+		.unwrap()
+		.action;
 	assert!(
 		matches!(cn, RouteAction::Forward(o) if o == "direct"),
 		"without geodata the GEOIP rule must not match"

@@ -88,18 +88,24 @@ async fn udp_bind_failure_releases_the_tcp_listener() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn tcp_listener_is_reserved_from_build_until_app_drop() -> eyre::Result<()> {
+async fn tcp_listener_is_reserved_from_build_until_app_shutdown() -> eyre::Result<()> {
 	let listen = free_tcp_address()?;
-	let app = tokio::time::timeout(
-		Duration::from_secs(5),
-		App::new().add_plugin(TuicClientPlugin::new(config(listen))),
-	)
-	.await??;
+	let app = App::new().add_plugin(TuicClientPlugin::new(config(listen)));
+	let handle = app.handle();
+	let (ready, started) = tokio::sync::oneshot::channel();
+	let mut run = std::pin::pin!(app.run_with_ready(move || {
+		let _ = ready.send(());
+	}));
+	tokio::select! {
+		result=&mut run => eyre::bail!("app exited during startup: {result:?}"),
+		result=tokio::time::timeout(Duration::from_secs(5),started) => result??,
+	}
 	assert!(
 		std::net::TcpListener::bind(listen).is_err(),
 		"build must keep the TCP port reserved"
 	);
-	drop(app);
+	handle.cancel();
+	tokio::time::timeout(Duration::from_secs(5), run).await??;
 	let _rebound = std::net::TcpListener::bind(listen)?;
 	Ok(())
 }

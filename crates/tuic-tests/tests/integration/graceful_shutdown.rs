@@ -55,20 +55,11 @@ fn test_ctx(target: &TargetAddr) -> FlowContext {
 /// reserved, so another process (or a parallel test) can take it in the window
 /// between the probe and the server's own bind, and the server then fails to
 /// start for a reason unrelated to what the test is checking.
-async fn start_server(
-	cfg: Config,
-) -> (
-	Arc<wind_core::AppContext>,
-	tokio::task::JoinHandle<eyre::Result<()>>,
-	SocketAddr,
-) {
+async fn start_server(cfg: Config) -> (wind_core::AppHandle, tokio::task::JoinHandle<eyre::Result<()>>, SocketAddr) {
 	let (addr_tx, mut addr_rx) = watch::channel(None::<SocketAddr>);
-	let app = App::new()
-		.add_plugin(TuicServerPlugin::new(cfg).with_bound_addr(addr_tx))
-		.await
-		.expect("plugin build");
+	let app = App::new().add_plugin(TuicServerPlugin::new(cfg).with_bound_addr(addr_tx));
 
-	let ctx = app.context().clone();
+	let ctx = app.handle();
 	let mut handle = tokio::spawn(async move { app.run().await });
 
 	// Either the inbound reports its socket, or the server gives up first —
@@ -109,7 +100,7 @@ async fn idle_server_exits_on_cancel() {
 	let (ctx, handle, _addr) = start_server(cfg).await;
 
 	// Trigger graceful shutdown via the cancel token (no OS signal).
-	ctx.token.cancel();
+	ctx.cancel();
 
 	let result = timeout(Duration::from_secs(5), handle)
 		.await
@@ -136,8 +127,8 @@ async fn active_connection_drains_on_cancel() {
 	let (ctx, handle, addr) = start_server(cfg).await;
 
 	// Connect a TUIC client to ensure the server spawns a per-connection
-	// handler tracked in ctx.tasks.
-	let client_ctx = Arc::new(wind_core::AppContext::default());
+	// handler tracked by the app.
+	let client_ctx = wind_core::AppHandle::new().context();
 	let password_bytes: Arc<[u8]> = Arc::from(password.as_bytes());
 	let client_opts = wind_tuic::quinn::outbound::TuicOutboundOpts {
 		peer_addr: addr,
@@ -158,7 +149,7 @@ async fn active_connection_drains_on_cancel() {
 		send_window: None,
 		stream_receive_window: None,
 		max_idle_time: None,
-		udp_relay_mode: wind_tuic::quinn::UdpRelayMode::Native,
+		udp_relay_mode: wind_tuic::proto::UdpRelayMode::Native,
 		socket_factory: None,
 		socket_wrapper: None,
 		crypto_wrapper: None,
@@ -174,7 +165,7 @@ async fn active_connection_drains_on_cancel() {
 
 	// Cancel — the entire chain from accept loop through per-connection
 	// handlers must unwind.
-	ctx.token.cancel();
+	ctx.cancel();
 
 	let result = timeout(Duration::from_secs(10), handle)
 		.await
@@ -197,7 +188,7 @@ async fn connect_tuic_client(
 	uuid: uuid::Uuid,
 	password: &str,
 ) -> Arc<wind_tuic::quinn::outbound::TuicOutbound> {
-	let ctx = Arc::new(wind_core::AppContext::default());
+	let ctx = wind_core::AppHandle::new().context();
 	let password_bytes: Arc<[u8]> = Arc::from(password.as_bytes());
 	let opts = wind_tuic::quinn::outbound::TuicOutboundOpts {
 		peer_addr: addr,
@@ -218,7 +209,7 @@ async fn connect_tuic_client(
 		send_window: None,
 		stream_receive_window: None,
 		max_idle_time: None,
-		udp_relay_mode: wind_tuic::quinn::UdpRelayMode::Native,
+		udp_relay_mode: wind_tuic::proto::UdpRelayMode::Native,
 		socket_factory: None,
 		socket_wrapper: None,
 		crypto_wrapper: None,
@@ -286,7 +277,7 @@ async fn drains_while_active_traffic_flows() {
 
 	let c = client.clone();
 	let tunnel_handle = tokio::spawn(async move {
-		let _ = c.handle_tcp(test_ctx(&target), Box::new(remote)).await;
+		let _ = c.handle_tcp(wind_core::RoutedFlow::direct(test_ctx(&target)), remote).await;
 	});
 
 	// 5. Pump traffic through the tunnel: send a ping, expect the echo back. Run in a loop to keep the connection busy.
@@ -341,7 +332,7 @@ async fn drains_while_active_traffic_flows() {
 	);
 
 	// 7. Cancel — traffic is still flowing.
-	ctx.token.cancel();
+	ctx.cancel();
 	traffic_done.store(true, Ordering::SeqCst);
 
 	// 8. App::run must exit within 10s.

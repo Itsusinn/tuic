@@ -11,7 +11,7 @@ use tokio::{
 };
 use tuic_client::{config::ProxyConfig, plugin::build_quinn_outbound};
 use tuic_tests::install_crypto_provider;
-use wind_core::{AppContext, FlowContext, Outbound, hooks::Protocol, rule::NetworkType};
+use wind_core::{AppHandle, FlowContext, Outbound, hooks::Protocol, rule::NetworkType};
 
 use super::proxy_fixture::{LIMIT, Proxy, relay_for, server};
 
@@ -129,7 +129,7 @@ async fn proxy_association_survives_upstream_port_unreachable() -> eyre::Result<
 	.await?
 }
 
-async fn transfer(outbound: Arc<dyn Outbound>) -> eyre::Result<()> {
+async fn transfer(outbound: Arc<impl Outbound>) -> eyre::Result<()> {
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let target = listener.local_addr()?;
 	let (mut client, inbound) = tokio::io::duplex(4096);
@@ -143,7 +143,7 @@ async fn transfer(outbound: Arc<dyn Outbound>) -> eyre::Result<()> {
 		inbound_port: None,
 		inbound_type: None,
 	};
-	let forward = outbound.handle_tcp(ctx, Box::new(inbound));
+	let forward = outbound.handle_tcp(wind_core::RoutedFlow::direct(ctx), inbound);
 	let echo = async {
 		let (mut stream, _) = listener.accept().await?;
 		let (mut read, mut write) = stream.split();
@@ -170,19 +170,16 @@ async fn transfer(outbound: Arc<dyn Outbound>) -> eyre::Result<()> {
 async fn dropping_proxy_outbound_drains_tasks_without_cancelling_parent() -> eyre::Result<()> {
 	let (server, cfg, _dir) = server().await?;
 	let proxy = Proxy::start(server.local_addr, false).await?;
-	let ctx = Arc::new(AppContext::default());
-	let outbound = tokio::time::timeout(LIMIT, build_quinn_outbound(ctx.clone(), relay_for(&cfg, proxy.config())?)).await??;
+	let ctx = AppHandle::new();
+	let outbound = tokio::time::timeout(LIMIT, build_quinn_outbound(ctx.context(), relay_for(&cfg, proxy.config())?)).await??;
 	transfer(outbound.clone()).await?;
 	assert_eq!(proxy.associations.load(Ordering::SeqCst), 1);
 	assert!(proxy.packets.load(Ordering::SeqCst) > 0 && proxy.replies.load(Ordering::SeqCst) > 0);
 
 	drop(outbound);
-	ctx.tasks.close();
-	tokio::time::timeout(LIMIT, ctx.tasks.wait()).await?;
-	assert!(
-		!ctx.token.is_cancelled(),
-		"outbound drop must leave the parent context usable"
-	);
+
+	tokio::time::timeout(LIMIT, ctx.wait()).await?;
+	assert!(!ctx.is_cancelled(), "outbound drop must leave the parent context usable");
 	proxy.shutdown().await?;
 	server.shutdown().await;
 	Ok(())
@@ -192,8 +189,8 @@ async fn dropping_proxy_outbound_drains_tasks_without_cancelling_parent() -> eyr
 async fn proxy_disconnect_does_not_fall_back_to_direct_quic() -> eyre::Result<()> {
 	let (server, cfg, _dir) = server().await?;
 	let proxy = Proxy::start(server.local_addr, false).await?;
-	let ctx = Arc::new(AppContext::default());
-	let outbound = build_quinn_outbound(ctx.clone(), relay_for(&cfg, proxy.config())?).await?;
+	let ctx = AppHandle::new();
+	let outbound = build_quinn_outbound(ctx.context(), relay_for(&cfg, proxy.config())?).await?;
 	transfer(outbound.clone()).await?;
 	proxy.shutdown().await?;
 	// With the association gone, a reachable relay must not make direct
@@ -201,8 +198,8 @@ async fn proxy_disconnect_does_not_fall_back_to_direct_quic() -> eyre::Result<()
 	assert!(transfer(outbound.clone()).await.is_err());
 	assert!(transfer(outbound.clone()).await.is_err());
 	drop(outbound);
-	ctx.tasks.close();
-	tokio::time::timeout(LIMIT, ctx.tasks.wait()).await?;
+
+	tokio::time::timeout(LIMIT, ctx.wait()).await?;
 	server.shutdown().await;
 	Ok(())
 }

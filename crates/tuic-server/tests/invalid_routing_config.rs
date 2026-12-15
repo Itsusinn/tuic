@@ -14,6 +14,7 @@ async fn invalid_outbound_type_fails_plugin_startup() -> eyre::Result<()> {
 		}
 		let error = App::new()
 			.add_plugin(TuicServerPlugin::new(cfg))
+			.run()
 			.await
 			.err()
 			.ok_or_else(|| eyre::eyre!("invalid outbound accepted"))?;
@@ -30,6 +31,7 @@ async fn missing_geodata_fails_plugin_before_listening() -> eyre::Result<()> {
 	cfg.geodata.geoip = Some(dir.path().join("missing-ip.dat"));
 	let error = App::new()
 		.add_plugin(TuicServerPlugin::new(cfg))
+		.run()
 		.await
 		.err()
 		.ok_or_else(|| eyre::eyre!("missing database accepted"))?;

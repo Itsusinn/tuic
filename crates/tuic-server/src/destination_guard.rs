@@ -2,13 +2,12 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use async_trait::async_trait;
 use wind_core::{
-	FlowContext, Outbound, Resolver,
+	Outbound, Resolver, RoutedFlow,
 	resolve::resolve_target_with_preference,
 	tcp::AbstractTcpStream,
 	types::TargetAddr,
-	udp::UdpStream,
+	udp::{DatagramReceiver, UdpStream},
 	utils::{StackPrefer, is_private_ip},
 };
 
@@ -27,14 +26,18 @@ pub(crate) fn check_destination(addr: SocketAddr, restrictions: &SecurityConfig)
 	Ok(())
 }
 
-pub(crate) struct GuardedOutbound {
-	pub inner: Arc<dyn Outbound>,
-	pub resolver: Arc<dyn Resolver>,
-	pub ip_mode: Option<StackPrefer>,
-	pub restrictions: SecurityConfig,
+pub struct GuardedOutbound<R, O> {
+	pub(crate) inner: Arc<O>,
+	pub(crate) resolver: Arc<R>,
+	pub(crate) ip_mode: Option<StackPrefer>,
+	pub(crate) restrictions: SecurityConfig,
 }
 
-impl GuardedOutbound {
+impl<R: Resolver, O> GuardedOutbound<R, O> {
+	fn enabled(&self) -> bool {
+		self.restrictions.drop_loopback || self.restrictions.drop_private
+	}
+
 	async fn checked_target(&self, target: &TargetAddr) -> eyre::Result<TargetAddr> {
 		let addr = resolve_target_with_preference(target, self.resolver.as_ref(), self.ip_mode).await?;
 		check_destination(addr, &self.restrictions)?;
@@ -44,14 +47,21 @@ impl GuardedOutbound {
 	}
 }
 
-#[async_trait]
-impl Outbound for GuardedOutbound {
-	async fn handle_tcp(&self, mut ctx: FlowContext, stream: Box<dyn AbstractTcpStream>) -> eyre::Result<()> {
-		ctx.target = self.checked_target(&ctx.target).await?;
-		self.inner.handle_tcp(ctx, stream).await
+impl<R: Resolver, O: Outbound> Outbound for GuardedOutbound<R, O> {
+	async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, ctx: RoutedFlow, stream: S) -> eyre::Result<()> {
+		if !self.enabled() {
+			return self.inner.handle_tcp(ctx, stream).await;
+		}
+		let target = self.checked_target(ctx.forward_target()).await?;
+		let mut checked = ctx.routing_context().clone();
+		checked.target = target;
+		self.inner.handle_tcp(RoutedFlow::direct(checked), stream).await
 	}
 
-	async fn handle_udp(&self, ctx: FlowContext, stream: UdpStream) -> eyre::Result<()> {
+	async fn handle_udp<D: DatagramReceiver>(&self, ctx: RoutedFlow, stream: UdpStream<D>) -> eyre::Result<()> {
+		if !self.enabled() {
+			return self.inner.handle_udp(ctx, stream).await;
+		}
 		let UdpStream { tx, mut rx } = stream;
 		let (checked_tx, checked_rx) = tokio::sync::mpsc::channel(32);
 		let forward = async move {
@@ -68,7 +78,7 @@ impl Outbound for GuardedOutbound {
 				}
 			}
 		};
-		let relay = self.inner.handle_udp(ctx, UdpStream { tx, rx: checked_rx });
+		let relay = self.inner.handle_udp(ctx, UdpStream::new(tx, checked_rx));
 		tokio::pin!(relay);
 		// Both futures belong to the session: dropping it cancels all work.
 		// If input closes first, drop checked_tx and let the handler drain its
@@ -83,16 +93,14 @@ impl Outbound for GuardedOutbound {
 #[cfg(test)]
 mod tests {
 	use std::{
-		future::Future,
 		net::IpAddr,
-		pin::Pin,
 		sync::atomic::{AtomicUsize, Ordering},
 		time::Duration,
 	};
 
 	use bytes::Bytes;
 	use tokio::sync::{Mutex, mpsc};
-	use wind_core::{hooks::Protocol, resolve::resolve_target, rule::NetworkType, udp::UdpPacket};
+	use wind_core::{FlowContext, RouteRequest, hooks::Protocol, resolve::resolve_target, rule::NetworkType, udp::UdpPacket};
 
 	use super::*;
 
@@ -104,35 +112,32 @@ mod tests {
 	}
 
 	impl Resolver for ChangingResolver {
-		fn resolve<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = eyre::Result<IpAddr>> + Send + 'a>> {
-			Box::pin(async move {
-				Ok(if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
-					self.first
-				} else {
-					self.later
-				})
+		async fn resolve(&self, _: &str) -> eyre::Result<IpAddr> {
+			Ok(if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+				self.first
+			} else {
+				self.later
 			})
 		}
 
-		fn resolve_all<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = eyre::Result<Vec<IpAddr>>> + Send + 'a>> {
-			Box::pin(async move { Ok(self.all.clone()) })
+		async fn resolve_all(&self, _: &str) -> eyre::Result<Vec<IpAddr>> {
+			Ok(self.all.clone())
 		}
 	}
 
 	struct RecordingOutbound {
 		seen: Mutex<Vec<TargetAddr>>,
-		resolver: Arc<dyn Resolver>,
+		resolver: Arc<ChangingResolver>,
 	}
 
-	#[async_trait]
 	impl Outbound for RecordingOutbound {
-		async fn handle_tcp(&self, ctx: FlowContext, _: Box<dyn AbstractTcpStream>) -> eyre::Result<()> {
-			let actual = resolve_target(&ctx.target, self.resolver.as_ref()).await?;
+		async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, ctx: RoutedFlow, _: S) -> eyre::Result<()> {
+			let actual = resolve_target(ctx.forward_target(), self.resolver.as_ref()).await?;
 			self.seen.lock().await.push(actual.into());
 			Ok(())
 		}
 
-		async fn handle_udp(&self, _: FlowContext, mut stream: UdpStream) -> eyre::Result<()> {
+		async fn handle_udp<D: DatagramReceiver>(&self, _: RoutedFlow, mut stream: UdpStream<D>) -> eyre::Result<()> {
 			while let Some(packet) = stream.rx.recv().await {
 				let actual = resolve_target(&packet.target, self.resolver.as_ref()).await?;
 				self.seen.lock().await.push(actual.into());
@@ -163,7 +168,10 @@ mod tests {
 		}))
 	}
 
-	fn guard(resolver: Arc<dyn Resolver>, ip_mode: Option<StackPrefer>) -> (GuardedOutbound, Arc<RecordingOutbound>) {
+	fn guard(
+		resolver: Arc<ChangingResolver>,
+		ip_mode: Option<StackPrefer>,
+	) -> (GuardedOutbound<ChangingResolver, RecordingOutbound>, Arc<RecordingOutbound>) {
 		let inner = Arc::new(RecordingOutbound {
 			seen: Mutex::new(Vec::new()),
 			resolver: resolver.clone(),
@@ -178,18 +186,68 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn acl_resolves_domains_for_ip_rules_and_preserves_checked_targets() -> eyre::Result<()> {
+		use wind_core::{RouteAction, Router, rule::Rule};
+
+		use crate::wind_adapter::TuicRouter;
+		let dns = resolver("203.0.113.1", "203.0.113.1", &[])?;
+		let cfg = crate::Config {
+			security: SecurityConfig {
+				drop_private: false,
+				drop_loopback: false,
+				..Default::default()
+			},
+			rules: vec![
+				Rule::parse("DOMAIN,first.invalid,first")?,
+				Rule::parse("IP-CIDR,203.0.113.0/24,by-ip")?,
+				Rule::parse("MATCH,default")?,
+			],
+			..Default::default()
+		};
+		let router = TuicRouter::new(&cfg, dns.clone(), None)?;
+		let mut ctx = context(TargetAddr::Domain("probe.invalid".into(), 443));
+		let early = router
+			.route(RouteRequest::Sniffed {
+				context: &ctx,
+				domain: "first.invalid",
+			})
+			.await?;
+		assert!(matches!(early.action,RouteAction::Forward(name) if name=="first"));
+		assert_eq!(dns.calls.load(Ordering::Relaxed), 0);
+		for network in [NetworkType::Tcp, NetworkType::Udp] {
+			ctx.network = network;
+			let request = if ctx.is_tcp() {
+				RouteRequest::Flow(&ctx)
+			} else {
+				RouteRequest::UdpPacket(&ctx)
+			};
+			let decision = router.route(request).await?;
+			assert!(matches!(decision.action,RouteAction::Forward(name) if name=="by-ip"));
+			assert_eq!(
+				decision.checked_target,
+				Some(TargetAddr::from("203.0.113.1:443".parse::<SocketAddr>()?))
+			);
+		}
+		assert_eq!(dns.calls.load(Ordering::Relaxed), 2);
+		Ok(())
+	}
+
+	#[tokio::test]
 	async fn selected_address_is_checked_without_rejecting_other_dns_records() -> eyre::Result<()> {
 		let resolver = resolver("203.0.113.1", "127.0.0.1", &["203.0.113.1", "::1"])?;
 		let target = TargetAddr::Domain("probe.invalid".into(), 443);
 		let (v6, inner) = guard(resolver.clone(), Some(StackPrefer::V6only));
 		let (_, stream) = tokio::io::duplex(1);
-		let error = v6.handle_tcp(context(target.clone()), Box::new(stream)).await.err();
+		let error = v6
+			.handle_tcp(RoutedFlow::direct(context(target.clone())), Box::new(stream))
+			.await
+			.err();
 		assert!(error.is_some_and(|error| error.to_string().contains("loopback address rejected")));
 		assert!(inner.seen.lock().await.is_empty());
 
 		let (v4, inner) = guard(resolver, Some(StackPrefer::V4first));
 		let (_, stream) = tokio::io::duplex(1);
-		v4.handle_tcp(context(target), Box::new(stream)).await?;
+		v4.handle_tcp(RoutedFlow::direct(context(target)), Box::new(stream)).await?;
 		assert_eq!(
 			*inner.seen.lock().await,
 			vec![TargetAddr::from("203.0.113.1:443".parse::<SocketAddr>()?)]
@@ -219,12 +277,14 @@ mod tests {
 			..Default::default()
 		};
 		let router = TuicRouter::new(&cfg, resolver.clone(), None)?;
-		assert!(matches!(router.route(&context(target.clone())).await?, RouteAction::Forward(name) if name == "v6"));
+		assert!(
+			matches!(router.route(RouteRequest::Flow(&context(target.clone()))).await?.action, RouteAction::Forward(name) if name == "v6")
+		);
 		let outbound = make_guarded_outbound_action(&rule, resolver.clone(), Duration::from_secs(1), &cfg.security);
 		let (_, stream) = tokio::io::duplex(1);
 		let result = tokio::time::timeout(
 			Duration::from_secs(2),
-			outbound.handle_tcp(context(target.clone()), Box::new(stream)),
+			outbound.handle_tcp(RoutedFlow::direct(context(target.clone())), Box::new(stream)),
 		)
 		.await?;
 		assert!(result.is_err());
@@ -241,7 +301,7 @@ mod tests {
 		};
 		let outbound = make_guarded_outbound_action(&rule, resolver, Duration::from_secs(1), &restrictions);
 		let (mut client, stream) = tokio::io::duplex(1);
-		let relay = outbound.handle_tcp(context(target), Box::new(stream));
+		let relay = outbound.handle_tcp(RoutedFlow::direct(context(target)), Box::new(stream));
 		let echo = async {
 			let (mut socket, _) = listener.accept().await?;
 			let marker = socket.read_u8().await?;
@@ -271,17 +331,23 @@ mod tests {
 		let router = TuicRouter::new(&cfg, resolver.clone(), None)?;
 		let target = TargetAddr::Domain("rebound.invalid".into(), 443);
 		assert!(matches!(
-			router.route(&context(target.clone())).await?,
+			router.route(RouteRequest::Flow(&context(target.clone()))).await?.action,
 			RouteAction::Forward(_)
 		));
 		let outbound =
 			make_guarded_outbound_action(&cfg.outbound.default, resolver.clone(), Duration::from_secs(1), &cfg.security);
 		let (_, stream) = tokio::io::duplex(1);
-		let error = outbound.handle_tcp(context(target), Box::new(stream)).await.err();
+		let error = outbound
+			.handle_tcp(RoutedFlow::direct(context(target)), Box::new(stream))
+			.await
+			.err();
 		assert!(error.is_some_and(|error| error.to_string().contains("loopback address rejected")));
 		assert_eq!(resolver.calls.load(Ordering::Relaxed), 2);
 		let mapped = TargetAddr::from("[::ffff:127.0.0.1]:443".parse::<SocketAddr>()?);
-		assert!(matches!(router.route(&context(mapped)).await?, RouteAction::Reject(_)));
+		assert!(matches!(
+			router.route(RouteRequest::Flow(&context(mapped))).await?.action,
+			RouteAction::Reject(_)
+		));
 		Ok(())
 	}
 
@@ -291,7 +357,9 @@ mod tests {
 		let (outbound, inner) = guard(resolver.clone(), None);
 		let target = TargetAddr::Domain("probe.invalid".into(), 443);
 		let (_, stream) = tokio::io::duplex(1);
-		outbound.handle_tcp(context(target.clone()), Box::new(stream)).await?;
+		outbound
+			.handle_tcp(RoutedFlow::direct(context(target.clone())), Box::new(stream))
+			.await?;
 		assert_eq!(resolver.calls.load(Ordering::Relaxed), 1);
 		assert_eq!(
 			*inner.seen.lock().await,
@@ -311,7 +379,7 @@ mod tests {
 		drop(send);
 		tokio::time::timeout(
 			Duration::from_secs(2),
-			outbound.handle_udp(context(target), UdpStream { tx, rx }),
+			outbound.handle_udp(RoutedFlow::direct(context(target)), UdpStream::new(tx, rx)),
 		)
 		.await??;
 		assert_eq!(resolver.calls.load(Ordering::Relaxed), 1);
@@ -374,7 +442,7 @@ mod tests {
 		drop(send);
 		tokio::time::timeout(
 			Duration::from_secs(2),
-			outbound.handle_udp(context(safe.clone()), UdpStream { tx, rx }),
+			outbound.handle_udp(RoutedFlow::direct(context(safe.clone())), UdpStream::new(tx, rx)),
 		)
 		.await??;
 		assert_eq!(*inner.seen.lock().await, vec![safe; 66]);
@@ -386,13 +454,12 @@ mod tests {
 		seen: AtomicUsize,
 	}
 
-	#[async_trait]
 	impl Outbound for PausedOutbound {
-		async fn handle_tcp(&self, _: FlowContext, _: Box<dyn AbstractTcpStream>) -> eyre::Result<()> {
+		async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, _: RoutedFlow, _: S) -> eyre::Result<()> {
 			Ok(())
 		}
 
-		async fn handle_udp(&self, _: FlowContext, mut stream: UdpStream) -> eyre::Result<()> {
+		async fn handle_udp<D: DatagramReceiver>(&self, _: RoutedFlow, mut stream: UdpStream<D>) -> eyre::Result<()> {
 			self.gate.notified().await;
 			while stream.rx.recv().await.is_some() {
 				self.seen.fetch_add(1, Ordering::Relaxed);
@@ -441,7 +508,7 @@ mod tests {
 			assert!(!sending_done.load(Ordering::Relaxed));
 			inner.gate.notify_one();
 		};
-		let relaying = outbound.handle_udp(context(target.clone()), UdpStream { tx, rx });
+		let relaying = outbound.handle_udp(RoutedFlow::direct(context(target.clone())), UdpStream::new(tx, rx));
 		tokio::time::timeout(Duration::from_secs(2), async {
 			let (sent, relayed, ()) = tokio::join!(sending, relaying, release);
 			sent?;
@@ -454,13 +521,12 @@ mod tests {
 
 	struct RefusingOutbound;
 
-	#[async_trait]
 	impl Outbound for RefusingOutbound {
-		async fn handle_tcp(&self, _: FlowContext, _: Box<dyn AbstractTcpStream>) -> eyre::Result<()> {
+		async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, _: RoutedFlow, _: S) -> eyre::Result<()> {
 			Ok(())
 		}
 
-		async fn handle_udp(&self, _: FlowContext, _: UdpStream) -> eyre::Result<()> {
+		async fn handle_udp<D: DatagramReceiver>(&self, _: RoutedFlow, _: UdpStream<D>) -> eyre::Result<()> {
 			eyre::bail!("handler ended");
 		}
 	}
@@ -478,7 +544,7 @@ mod tests {
 		let target = TargetAddr::Domain("probe.invalid".into(), 53);
 		let result = tokio::time::timeout(
 			Duration::from_secs(2),
-			outbound.handle_udp(context(target), UdpStream { tx, rx }),
+			outbound.handle_udp(RoutedFlow::direct(context(target)), UdpStream::new(tx, rx)),
 		)
 		.await?;
 		assert!(result.is_err());

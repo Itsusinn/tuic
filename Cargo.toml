@@ -17,15 +17,15 @@ aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nas
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Use the same TLS types as wind-quinn and the Wind certificate resolver.
 rustls = { package = "wind-rustls", version = "=0.23.48-1", default-features = false, features = ["aws-lc-rs"] }
-wind-base = "=0.3.0"
-wind-core = "=0.3.0"
-wind-dns = "=0.3.0"
-wind-socks = "=0.3.0"
-wind-acme = "=0.3.0"
-wind-acl = "=0.3.0"
-wind-geodata = "=0.3.0"
-wind-quic = { version = "=0.3.0", default-features = false }
-wind-tuic = { version = "=0.3.0", default-features = false }
+wind-base = "=0.4.0"
+wind-core = "=0.4.0"
+wind-dns = "=0.4.0"
+wind-socks = "=0.4.0"
+wind-acme = "=0.4.0"
+wind-acl = "=0.4.0"
+wind-geodata = "=0.4.0"
+wind-quic = { version = "=0.4.0", default-features = false }
+wind-tuic = { version = "=0.4.0", default-features = false }
 quinn = { package = "wind-quinn", version = "=0.1.0-0ebaf7e.2", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
 quinn-proto = { package = "wind-quinn-proto", version = "=0.1.0-0ebaf7e.2", default-features = false }
 quinn-congestions = { version = "=0.2.0", default-features = false }

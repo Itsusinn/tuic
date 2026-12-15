@@ -144,7 +144,7 @@ async fn disable_sni_true_stops_sending_the_server_name() -> eyre::Result<()> {
 	relay.disable_native_certs = true;
 	// The recorder does not implement TUIC auth, so the outbound may report an
 	// auth failure; the ClientHello is what this test observes.
-	let _ = tuic_client::plugin::build_quinn_outbound(Arc::new(wind_core::AppContext::default()), relay).await;
+	let _ = tuic_client::plugin::build_quinn_outbound(wind_core::AppHandle::new().context(), relay).await;
 
 	let seen = recorded(&record).await;
 	cancel.cancel();
@@ -164,7 +164,7 @@ async fn enabled_sni_still_sends_the_server_name() -> eyre::Result<()> {
 
 	let mut relay = relay_for(port, "expected.test");
 	relay.disable_sni = false;
-	let _ = tuic_client::plugin::build_quinn_outbound(Arc::new(wind_core::AppContext::default()), relay).await;
+	let _ = tuic_client::plugin::build_quinn_outbound(wind_core::AppHandle::new().context(), relay).await;
 
 	let seen = recorded(&record).await;
 	cancel.cancel();
@@ -191,7 +191,7 @@ async fn supplied_certificate_lets_the_client_verify_the_server() -> eyre::Resul
 	relay.skip_cert_verify = false;
 	relay.disable_native_certs = true;
 	relay.certificates = vec![ca_path];
-	let _ = tuic_client::plugin::build_quinn_outbound(Arc::new(wind_core::AppContext::default()), relay).await;
+	let _ = tuic_client::plugin::build_quinn_outbound(wind_core::AppHandle::new().context(), relay).await;
 
 	let seen = recorded(&record).await;
 	cancel.cancel();
@@ -215,7 +215,7 @@ async fn unknown_ca_still_fails_verification() -> eyre::Result<()> {
 	// No `[tls] certificates`: the CA is unknown and verification must refuse
 	// the connection. This is the negative control for the test above.
 	relay.certificates = Vec::new();
-	let result = tuic_client::plugin::build_quinn_outbound(Arc::new(wind_core::AppContext::default()), relay).await;
+	let result = tuic_client::plugin::build_quinn_outbound(wind_core::AppHandle::new().context(), relay).await;
 
 	cancel.cancel();
 	// Without the supplied CA the TLS handshake must fail, so the build cannot

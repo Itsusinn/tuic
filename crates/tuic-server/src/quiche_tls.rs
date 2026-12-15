@@ -124,13 +124,13 @@ impl StagedQuicheTls {
 		let Self { dir, store, renewal } = self;
 		let cert = dir.cert_path().to_string_lossy().into_owned();
 		let key = dir.key_path().to_string_lossy().into_owned();
-		let cancel = ctx.token.child_token();
-		ctx.tasks.spawn(async move {
+		let cancel = ctx.child_token();
+		ctx.spawn(async move {
 			cancel.cancelled().await;
 			drop(dir);
 		});
 		if let Some(renewal) = renewal {
-			ctx.tasks.spawn(renewal.run(store.clone(), ctx.token.child_token()));
+			ctx.spawn(renewal.run(store.clone(), ctx.child_token()));
 		}
 		(cert, key, store)
 	}
@@ -231,13 +231,13 @@ mod tests {
 
 		let staged = StagedQuicheTls::prepare(&tls).await?;
 		let dir = staged.dir.0.clone();
-		let ctx = AppContext::default();
-		let (cert, key, _store) = staged.activate(&ctx);
+		let ctx = wind_core::AppHandle::new();
+		let (cert, key, _store) = staged.activate(&ctx.context());
 		assert!(std::path::Path::new(&cert).is_file());
 		assert!(std::path::Path::new(&key).is_file());
-		ctx.token.cancel();
-		ctx.tasks.close();
-		tokio::time::timeout(Duration::from_secs(5), ctx.tasks.wait()).await?;
+		ctx.cancel();
+
+		tokio::time::timeout(Duration::from_secs(5), ctx.wait()).await?;
 		assert!(!dir.exists());
 		Ok(())
 	}

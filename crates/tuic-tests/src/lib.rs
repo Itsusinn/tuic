@@ -828,7 +828,7 @@ pub fn low_level_outbound_opts(
 		send_window: None,
 		stream_receive_window: None,
 		max_idle_time: None,
-		udp_relay_mode: wind_tuic::quinn::UdpRelayMode::Native,
+		udp_relay_mode: wind_tuic::proto::UdpRelayMode::Native,
 		socket_factory: None,
 		socket_wrapper: None,
 		crypto_wrapper: None,
@@ -862,7 +862,7 @@ pub async fn low_level_tcp_echo(
 	};
 
 	let tunnel = tokio::spawn(async move {
-		let _ = outbound.handle_tcp(ctx, Box::new(remote)).await;
+		let _ = outbound.handle_tcp(wind_core::RoutedFlow::direct(ctx), remote).await;
 	});
 
 	let (mut reader, mut writer) = tokio::io::split(local);

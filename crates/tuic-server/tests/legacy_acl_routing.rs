@@ -13,7 +13,7 @@ use std::net::Ipv4Addr;
 use tuic_server::legacy::{acl_to_rules, parse_multiline_acl_string};
 use wind_acl::AclEngine;
 use wind_core::{
-	FlowContext, RouteAction, Router,
+	FlowContext, RouteAction, RouteRequest, Router,
 	hooks::Protocol,
 	rule::{NetworkType, Rule},
 	types::TargetAddr,
@@ -37,10 +37,10 @@ fn fc(target: &TargetAddr, tcp: bool) -> FlowContext {
 	}
 }
 
-fn forwarded(action: &RouteAction) -> Option<&str> {
+fn forwarded<'a>(action: &'a RouteAction<'_>) -> Option<&'a str> {
 	match action {
-		RouteAction::Forward(name) => Some(name.as_str()),
-		RouteAction::Reject(_) => None,
+		RouteAction::Forward(name) => Some(name.as_ref()),
+		RouteAction::Default | RouteAction::Reject(_) => None,
 	}
 }
 
@@ -55,15 +55,27 @@ async fn legacy_acl_compiles_and_matches() {
 		.unwrap();
 
 	// Private destination → rejected by the first ACL rule.
-	let priv_action = engine.route(&fc(&ipv4("192.168.1.5", 1234), true)).await.unwrap();
+	let priv_action = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("192.168.1.5", 1234), true)))
+		.await
+		.unwrap()
+		.action;
 	assert!(matches!(priv_action, RouteAction::Reject(_)));
 
 	// 1.1.1.1:443/tcp → proxy.
-	let proxy_action = engine.route(&fc(&ipv4("1.1.1.1", 443), true)).await.unwrap();
+	let proxy_action = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("1.1.1.1", 443), true)))
+		.await
+		.unwrap()
+		.action;
 	assert_eq!(forwarded(&proxy_action), Some("proxy"));
 
 	// 1.1.1.1:443/udp → no ACL match (tcp-only), falls through to default.
-	let udp_action = engine.route(&fc(&ipv4("1.1.1.1", 443), false)).await.unwrap();
+	let udp_action = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("1.1.1.1", 443), false)))
+		.await
+		.unwrap()
+		.action;
 	assert_eq!(forwarded(&udp_action), Some("direct"));
 }
 
@@ -82,6 +94,10 @@ async fn legacy_acl_rules_precede_clash_rules() {
 		.collect();
 	let engine = AclEngine::builder("direct").rules(rules).build().unwrap();
 
-	let action = engine.route(&fc(&ipv4("1.1.1.1", 443), true)).await.unwrap();
+	let action = engine
+		.route(RouteRequest::Flow(&fc(&ipv4("1.1.1.1", 443), true)))
+		.await
+		.unwrap()
+		.action;
 	assert_eq!(forwarded(&action), Some("aclwin"));
 }

@@ -13,15 +13,19 @@ use std::{
 	time::Duration,
 };
 
-use async_trait::async_trait;
 use eyre::WrapErr;
 use wind_acl::AclEngine;
 use wind_base::{
 	direct::{DirectOutbound, DirectOutboundOpts},
-	load_balance::{LoadBalanceOpts, LoadBalanceOutbound, LoadBalanceStrategy},
+	load_balance::{LoadBalanceOpts, LoadBalanceOutbound, LoadBalanceStrategy, Node},
 	resolve::resolve_target,
 };
-use wind_core::{AbstractInbound, Dispatcher, FlowContext, Outbound, RouteAction, Router, rule::Rule};
+use wind_core::{
+	AbstractInbound, InboundStart, Outbound, Resolver, RouteDecision, RouteRequest, RoutedFlow, Router, SessionDispatch,
+	rule::Rule,
+	tcp::AbstractTcpStream,
+	udp::{DatagramReceiver, UdpStream},
+};
 use wind_geodata::GeoData;
 use wind_socks::action::{SocksOutbound, SocksOutboundOpts};
 
@@ -45,9 +49,8 @@ pub enum ServerInbound {
 	Tuiche(wind_tuic::quiche::TuicheInbound),
 }
 
-#[async_trait]
-impl<R: Router> AbstractInbound<R> for ServerInbound {
-	async fn listen(&self, cb: &Dispatcher<R>) -> eyre::Result<()> {
+impl AbstractInbound for ServerInbound {
+	async fn listen<D: SessionDispatch>(&self, cb: InboundStart<D>) -> eyre::Result<()> {
 		match self {
 			ServerInbound::Tuic(inbound) => inbound.listen(cb).await,
 			#[cfg(not(target_arch = "loongarch64"))]
@@ -65,52 +68,61 @@ impl<R: Router> AbstractInbound<R> for ServerInbound {
 /// (and `kind == "direct"`), the addresses are wrapped in a
 /// [`LoadBalanceOutbound`] with round-robin strategy so connections are
 /// distributed across the available source IPs.
-pub fn make_outbound_action(
+pub fn make_outbound_action<R: Resolver>(
 	rule: &OutboundRule,
-	resolver: Arc<dyn wind_core::Resolver>,
+	resolver: Arc<R>,
 	stream_timeout: Duration,
-) -> Arc<dyn Outbound> {
+) -> Arc<ServerOutbound<R>> {
 	match rule.kind.as_str() {
-		"socks5" => Arc::new(SocksOutbound::new(SocksOutboundOpts {
+		"socks5" => Arc::new(ServerOutbound::Socks(SocksOutbound::new(SocksOutboundOpts {
 			addr: rule.addr.clone().unwrap_or_default(),
 			username: rule.username.clone(),
 			password: rule.password.clone(),
 			allow_udp: rule.allow_udp,
 			stream_timeout,
 			tcp_keepalive: Some(wind_core::tcp::TcpKeepalive::default()),
-		})),
+		}))),
 		"direct" => build_direct_or_lb(rule, resolver, stream_timeout),
-		other => Arc::new(InvalidOutbound(other.to_owned())),
+		other => Arc::new(ServerOutbound::Invalid(other.to_owned())),
 	}
 }
 
-/// Fail closed even for callers bypassing configuration validation.
-struct InvalidOutbound(String);
+pub enum ServerOutbound<R> {
+	Direct(Node<DirectOutbound<R>>),
+	Socks(SocksOutbound),
+	// Fail closed even for callers bypassing config validation.
+	Invalid(String),
+}
 
-#[async_trait]
-impl Outbound for InvalidOutbound {
-	async fn handle_tcp(&self, _: FlowContext, _: Box<dyn wind_core::tcp::AbstractTcpStream>) -> eyre::Result<()> {
-		eyre::bail!("unknown outbound type {:?}", self.0)
+impl<R: Resolver> Outbound for ServerOutbound<R> {
+	async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, ctx: RoutedFlow, stream: S) -> eyre::Result<()> {
+		match self {
+			Self::Direct(out) => out.handle_tcp(ctx, stream).await,
+			Self::Socks(out) => out.handle_tcp(ctx, stream).await,
+			Self::Invalid(kind) => eyre::bail!("unknown outbound type {kind:?}"),
+		}
 	}
 
-	async fn handle_udp(&self, _: FlowContext, _: wind_core::udp::UdpStream) -> eyre::Result<()> {
-		eyre::bail!("unknown outbound type {:?}", self.0)
+	async fn handle_udp<D: DatagramReceiver>(&self, ctx: RoutedFlow, stream: UdpStream<D>) -> eyre::Result<()> {
+		match self {
+			Self::Direct(out) => out.handle_udp(ctx, stream).await,
+			Self::Socks(out) => out.handle_udp(ctx, stream).await,
+			Self::Invalid(kind) => eyre::bail!("unknown outbound type {kind:?}"),
+		}
 	}
 }
 
 /// Build an outbound that enforces server restrictions on the address actually
 /// used for TCP and on every UDP packet, including later session destinations.
 /// Routing still sees the original domain name before this boundary.
-pub fn make_guarded_outbound_action(
+pub fn make_guarded_outbound_action<R: Resolver>(
 	rule: &OutboundRule,
-	resolver: Arc<dyn wind_core::Resolver>,
+	resolver: Arc<R>,
 	stream_timeout: Duration,
 	restrictions: &SecurityConfig,
-) -> Arc<dyn Outbound> {
+) -> Arc<GuardedOutbound<R, ServerOutbound<R>>> {
 	let inner = make_outbound_action(rule, resolver.clone(), stream_timeout);
-	if !restrictions.drop_loopback && !restrictions.drop_private {
-		return inner;
-	}
+
 	Arc::new(GuardedOutbound {
 		inner,
 		resolver,
@@ -128,11 +140,7 @@ pub fn make_guarded_outbound_action(
 /// `DirectOutbound` so that every outbound can bind correctly regardless of
 /// the target's address family.  When only one family has entries (or none),
 /// the behaviour degrades to a flat list.
-fn build_direct_or_lb(
-	rule: &OutboundRule,
-	resolver: Arc<dyn wind_core::Resolver>,
-	stream_timeout: Duration,
-) -> Arc<dyn Outbound> {
+fn build_direct_or_lb<R: Resolver>(rule: &OutboundRule, resolver: Arc<R>, stream_timeout: Duration) -> Arc<ServerOutbound<R>> {
 	// Build the domain for each address family.  An empty family
 	// contributes a single [None] so the cartesian product still includes
 	// the other family's addresses.
@@ -151,7 +159,7 @@ fn build_direct_or_lb(
 
 	if total <= 1 {
 		// Zero or one combination — single DirectOutbound (existing behaviour).
-		return Arc::new(DirectOutbound::new(
+		return Arc::new(ServerOutbound::Direct(Node::Leaf(Arc::new(DirectOutbound::new(
 			make_direct_opts(
 				rule,
 				stream_timeout,
@@ -159,18 +167,18 @@ fn build_direct_or_lb(
 				v6_opts.first().copied().flatten(),
 			),
 			resolver,
-		));
+		)))));
 	}
 
 	// Cartesian product: each (v4, v6) pair → one DirectOutbound.
-	let proxies: Vec<Arc<dyn Outbound>> = v4_opts
+	let proxies: Vec<_> = v4_opts
 		.iter()
 		.flat_map(|v4| v6_opts.iter().map(move |v6| (*v4, *v6)))
 		.map(|(v4, v6)| {
-			Arc::new(DirectOutbound::new(
+			Node::Leaf(Arc::new(DirectOutbound::new(
 				make_direct_opts(rule, stream_timeout, v4, v6),
 				resolver.clone(),
-			)) as Arc<dyn Outbound>
+			)))
 		})
 		.collect();
 
@@ -186,7 +194,9 @@ fn build_direct_or_lb(
 		"creating load-balance outbound for multiple bind addresses"
 	);
 
-	Arc::new(LoadBalanceOutbound::new(lb_opts, proxies))
+	Arc::new(ServerOutbound::Direct(Node::Group(Arc::new(LoadBalanceOutbound::new(
+		lb_opts, proxies,
+	)))))
 }
 
 /// Construct [`DirectOutboundOpts`] from the shared rule fields + resolved
@@ -210,18 +220,14 @@ fn make_direct_opts(
 	}
 }
 
-pub struct TuicRouter {
+pub struct TuicRouter<R = ServerResolver> {
 	security: SecurityConfig,
-	resolver: Arc<dyn wind_core::Resolver>,
-	acl_engine: Option<AclEngine>,
+	resolver: Arc<R>,
+	acl_engine: Option<AclEngine<R>>,
 }
 
-impl TuicRouter {
-	pub fn new(
-		cfg: &crate::Config,
-		resolver: Arc<dyn wind_core::Resolver>,
-		geodata: Option<Arc<GeoData>>,
-	) -> eyre::Result<Self> {
+impl<R: Resolver> TuicRouter<R> {
+	pub fn new(cfg: &crate::Config, resolver: Arc<R>, geodata: Option<Arc<GeoData>>) -> eyre::Result<Self> {
 		let converted = acl_to_rules(&cfg.acl)?;
 		// The configuration layer already parses every entry into a `Rule`,
 		// but render it back to text and re-parse so this router accepts
@@ -248,7 +254,8 @@ impl TuicRouter {
 			if !cfg.acl.is_empty() {
 				tracing::info!("[router] converted {} legacy ACL rule(s) to Metacubex format", cfg.acl.len());
 			}
-			let mut builder = AclEngine::builder("default").rules(all_rules);
+			// IP rules may need DNS even when destination restrictions are disabled.
+			let mut builder = AclEngine::builder("default").resolver(resolver.clone()).rules(all_rules);
 			if let Some(gd) = geodata {
 				builder = builder.geodata(gd);
 			}
@@ -263,49 +270,46 @@ impl TuicRouter {
 	}
 }
 
-impl Router for TuicRouter {
-	async fn route(&self, ctx: &FlowContext) -> eyre::Result<RouteAction> {
-		Ok(self.route_with_target(ctx).await?.0)
+pub enum ServerResolver {
+	System(wind_core::SystemResolver),
+	Hickory(Box<wind_dns::HickoryResolver>),
+}
+
+impl Resolver for ServerResolver {
+	async fn resolve(&self, host: &str) -> eyre::Result<std::net::IpAddr> {
+		match self {
+			Self::System(r) => r.resolve(host).await,
+			Self::Hickory(r) => r.resolve(host).await,
+		}
 	}
 
-	async fn route_with_target(&self, ctx: &FlowContext) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
-		self.do_route(ctx, None).await
-	}
-
-	async fn route_with_sniffed_domain(
-		&self,
-		ctx: &FlowContext,
-		domain: &str,
-	) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
-		self.do_route(ctx, Some(domain)).await
+	async fn resolve_all(&self, host: &str) -> eyre::Result<Vec<std::net::IpAddr>> {
+		match self {
+			Self::System(r) => r.resolve_all(host).await,
+			Self::Hickory(r) => r.resolve_all(host).await,
+		}
 	}
 }
 
-impl TuicRouter {
-	#[tracing::instrument(name = "route", skip_all, fields(target = %ctx.target, proto = if ctx.is_tcp() { "tcp" } else { "udp" }))]
-	async fn do_route(
-		&self,
-		ctx: &FlowContext,
-		domain: Option<&str>,
-	) -> eyre::Result<(RouteAction, wind_core::types::TargetAddr)> {
+impl<R: Resolver> Router for TuicRouter<R> {
+	#[tracing::instrument(name = "route", skip_all, fields(target = %request.context().target, proto = if request.context().is_tcp() { "tcp" } else { "udp" }))]
+	async fn route(&self, request: RouteRequest<'_>) -> eyre::Result<RouteDecision<'_>> {
+		let ctx = request.context();
 		let need_resolve = self.security.drop_loopback || self.security.drop_private;
 
 		if need_resolve {
 			let resolved = resolve_target(&ctx.target, self.resolver.as_ref()).await?;
 			if let Err(error) = check_destination(resolved, &self.security) {
 				tracing::debug!(resolved = %resolved, %error, "dropping connection");
-				return Ok((RouteAction::Reject(error.to_string()), ctx.target.clone()));
+				return Ok(RouteDecision::reject(error.to_string()));
 			}
 		}
 
 		if let Some(acl_engine) = &self.acl_engine {
-			return match domain {
-				Some(domain) => acl_engine.route_with_sniffed_domain(ctx, domain).await,
-				None => acl_engine.route_with_target(ctx).await,
-			};
+			return acl_engine.route(request).await;
 		}
 
-		Ok((RouteAction::Forward("default".to_string()), ctx.target.clone()))
+		Ok(RouteDecision::forward("default"))
 	}
 }
 
@@ -349,23 +353,16 @@ mod tests {
 	use super::*;
 
 	struct FakeResolver;
-	impl wind_core::Resolver for FakeResolver {
-		fn resolve<'a>(
-			&'a self,
-			_host: &'a str,
-		) -> std::pin::Pin<Box<dyn std::future::Future<Output = eyre::Result<IpAddr>> + Send + 'a>> {
-			Box::pin(async { Ok("127.0.0.1".parse().unwrap()) })
+	impl Resolver for FakeResolver {
+		async fn resolve(&self, _: &str) -> eyre::Result<IpAddr> {
+			Ok("127.0.0.1".parse()?)
 		}
 
-		fn resolve_all<'a>(
-			&'a self,
-			_host: &'a str,
-		) -> std::pin::Pin<Box<dyn std::future::Future<Output = eyre::Result<Vec<IpAddr>>> + Send + 'a>> {
-			Box::pin(async { Ok(vec!["127.0.0.1".parse().unwrap()]) })
+		async fn resolve_all(&self, host: &str) -> eyre::Result<Vec<IpAddr>> {
+			Ok(vec![self.resolve(host).await?])
 		}
 	}
-
-	fn default_resolver() -> Arc<dyn wind_core::Resolver> {
+	fn default_resolver() -> Arc<FakeResolver> {
 		Arc::new(FakeResolver)
 	}
 

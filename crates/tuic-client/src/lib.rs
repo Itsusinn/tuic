@@ -62,8 +62,14 @@ pub async fn run(cfg: Config) -> eyre::Result<ClientGuard> {
 /// bind/unbind race.
 pub async fn run_with_cancel(cfg: Config, cancel: CancellationToken) -> eyre::Result<ClientGuard> {
 	let (addr_tx, mut addr_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
+	// The app deadline includes eager setup. Leave room for the full
+	// configured handshake timeout in addition to Wind's listener startup.
+	let mut app = App::new();
+	if !cfg.relay.lazy {
+		app = app.set_startup_timeout(std::time::Duration::from_secs(30).saturating_add(cfg.relay.timeout));
+	}
 	let plugin = TuicClientPlugin::new(cfg).with_bound_addr(addr_tx);
-	let mut runtime = Runtime::launch(App::new(), plugin, cancel.clone(), "client").await?;
+	let mut runtime = Runtime::launch(app, plugin, cancel.clone(), "client").await?;
 	let startup = runtime.bound_address(&mut addr_rx, "client SOCKS5 inbound").await;
 
 	match startup {

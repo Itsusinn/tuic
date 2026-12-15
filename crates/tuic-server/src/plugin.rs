@@ -2,22 +2,25 @@
 //!
 //! Assembles DNS resolver, geo-database, router, outbound handlers, auth,
 //! connection tracking, traffic stats, and the TUIC inbound into a single
-//! composable [`App`] via [`wind_core::App`].
+//! composable [`wind_core::App`] via [`wind_core::App`].
 
 use std::{net::SocketAddr, sync::Arc};
 
 use eyre::Context;
 use tokio::sync::watch;
 use wind_acme;
-use wind_core::{ActiveConnections, App, AppContext, InboundHooks, Plugin, StaticTuicAuth, StatsCollector, utils::StackPrefer};
-use wind_tuic::quinn::inbound::{TlsProvider, TuicInbound, TuicInboundOpts};
+use wind_core::{ActiveConnections, AppContext, InboundHooks, Plugin, Startup, StatsCollector, utils::StackPrefer};
+use wind_tuic::{
+	StaticTuicAuth,
+	quinn::inbound::{TlsProvider, TuicInbound, TuicInboundOpts},
+};
 
 use crate::{
 	Config,
 	config::{CertificateSource, GeoDataConfig},
 	connection_limit::PerUserConnectionLimit,
 	restful::{self, ConnectionTracker},
-	wind_adapter::{self, ServerInbound, TuicRouter, load_cert_from_files},
+	wind_adapter::{self, ServerInbound, ServerOutbound, ServerResolver, TuicRouter, load_cert_from_files},
 };
 
 /// Wind framework plugin that wires a TUIC server's full runtime.
@@ -77,8 +80,10 @@ pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::Connect
 	}
 }
 
-impl Plugin<TuicRouter> for TuicServerPlugin {
-	async fn build(self, app: App<TuicRouter>) -> eyre::Result<App<TuicRouter>> {
+type Handler = crate::destination_guard::GuardedOutbound<ServerResolver, ServerOutbound<ServerResolver>>;
+
+impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
+	async fn build(self, app: &mut Startup<TuicRouter, Handler>) -> eyre::Result<()> {
 		let mut cfg = self.cfg;
 		if cfg.tls.ech.is_some() && cfg.backend.mode != crate::config::BackendMode::Quiche {
 			eyre::bail!("tls.ech currently requires the quiche backend; rustls has no server ECH support");
@@ -88,14 +93,14 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 
 		// DNS resolver
 		let default_ip_mode = cfg.outbound.default.ip_mode.unwrap_or(StackPrefer::V4first);
-		let resolver: Arc<dyn wind_core::Resolver> = match wind_dns::build(&cfg.dns)? {
+		let resolver = match wind_dns::build(&cfg.dns)? {
 			Some(hickory) => {
 				tracing::info!("[dns] using {:?} resolver", cfg.dns.mode);
-				Arc::new(hickory)
+				Arc::new(ServerResolver::Hickory(Box::new(hickory)))
 			}
 			None => {
 				tracing::info!("[dns] using system resolver");
-				Arc::new(wind_core::SystemResolver::new(default_ip_mode))
+				Arc::new(ServerResolver::System(wind_core::SystemResolver::new(default_ip_mode)))
 			}
 		};
 
@@ -106,29 +111,29 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		// Router
 		let router = wind_adapter::TuicRouter::new(&cfg, resolver.clone(), geodata.clone())?;
 		let sniffer = std::mem::take(&mut cfg.sniffer).build_with_geodata(geodata.clone())?;
-		let app = app.set_router(router).set_tls_sniffer(sniffer);
+		app.set_router(router);
+		app.set_tls_sniffer(sniffer);
 
 		// Outbound handlers
 		let stream_timeout = cfg.stream_timeout;
-		let app = app.add_outbound(
+		app.add_outbound(
 			"default",
 			wind_adapter::make_guarded_outbound_action(&cfg.outbound.default, resolver.clone(), stream_timeout, &cfg.security),
-		);
-		let mut app = app;
+		)?;
 		for (name, rule) in std::mem::take(&mut cfg.outbound.named) {
 			let handler = wind_adapter::make_guarded_outbound_action(&rule, resolver.clone(), stream_timeout, &cfg.security);
-			app = app.add_outbound(name, handler);
+			app.add_outbound(name, handler)?;
 		}
 
 		// TUIC auth
-		let app = app.set_tuic_authenticator(Arc::new(StaticTuicAuth::from_passwords(&cfg.users)));
+		let authenticator = Arc::new(StaticTuicAuth::from_passwords(&cfg.users));
 
 		// Hooks: stats + connection tracking + active registry
 		let stats = Arc::new(StatsCollector::new());
-		let mut app = app.set_stats_collector(stats.clone());
+		app.set_stats_collector(stats.clone());
 		let maximum = cfg.restful.maximum_clients_per_user;
 		if maximum > 0 {
-			app = app.add_connection_hooks(Arc::new(PerUserConnectionLimit::new(maximum)));
+			app.add_connection_hooks(Arc::new(PerUserConnectionLimit::new(maximum)));
 		}
 
 		// The management handlers read the same resources that the inbound updates.
@@ -136,7 +141,7 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 		let (active_for_inbound, management) = if cfg.restful.enabled {
 			let active = ActiveConnections::new();
 			let tracker = Arc::new(ConnectionTracker::new());
-			app = app.add_connection_hooks(tracker.clone());
+			app.add_connection_hooks(tracker.clone());
 			let state = restful::RestfulState {
 				active: Arc::new(active.clone()),
 				stats: Some(stats),
@@ -167,11 +172,10 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 				let masquerade_enabled = cfg.masquerade.enabled;
 				let masquerade_upstream = cfg.masquerade.upstream.clone();
 
-
 				let tls_provider = match cfg.tls.certificate_source() {
 					CertificateSource::Acme => {
 						let (resolver, _cert_rx) = wind_acme::start_acme_with_cert(
-							app.context().token.child_token(),
+							app.context().child_token(),
 							&hostname,
 							&acme_email,
 							&cfg.data_dir,
@@ -203,14 +207,14 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 					}
 				};
 
-				app = app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
+				app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
 					let opts = TuicInboundOpts {
 						hooks,
 						active: active_for_inbound,
 						listen_addr: server,
 						tls: tls_provider.clone(),
 						alpn,
-						users: Default::default(),
+						authenticator,
 						auth_timeout,
 						max_idle_time: quinn.max_idle_time,
 						max_concurrent_bi_streams: 512,
@@ -253,16 +257,16 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 				let opts = quiche_connection_opts(&cfg);
 				let masquerade_enabled = cfg.masquerade.enabled;
 				let masquerade_upstream = cfg.masquerade.upstream.clone();
-				let users = cfg.users.clone();
-				let staged = StagedQuicheTls::prepare(&cfg.tls).await?;
-				let (quiche_cert_path_s, quiche_key_path_s, cert_store) = staged.activate(app.context());
 
-				app = app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
-					let cancel = ctx.token.child_token();
+				let staged = StagedQuicheTls::prepare(&cfg.tls).await?;
+				let (quiche_cert_path_s, quiche_key_path_s, cert_store) = staged.activate(&app.context());
+
+				app.add_inbound_with(move |hooks: InboundHooks, ctx: Arc<AppContext>| {
+					let cancel = ctx.child_token();
 					ServerInbound::Tuiche(
 						TuicheInbound::new(
 							server,
-							users,
+							authenticator,
 							opts,
 							quiche_cert_path_s,
 							quiche_key_path_s,
@@ -286,16 +290,16 @@ impl Plugin<TuicRouter> for TuicServerPlugin {
 
 		// RESTful API (spawned as a background task)
 		if let Some((rf_addr, rf_state)) = management {
-			let rf_cancel = app.context().token.child_token();
+			let rf_cancel = app.context().child_token();
 			let restful_bound_addr = self.restful_bound_addr;
-			app.context().tasks.spawn(async move {
+			app.context().spawn(async move {
 				if let Err(e) = restful::serve(rf_state, rf_addr, rf_cancel, restful_bound_addr).await {
 					tracing::warn!("RESTful API server stopped: {e}");
 				}
 			});
 		}
 
-		Ok(app)
+		Ok(())
 	}
 }
 

@@ -1,5 +1,5 @@
 pub use wind_core::StackPrefer;
-pub use wind_tuic::quinn::{CongestionControl, UdpRelayMode};
+pub use wind_tuic::{proto::UdpRelayMode, quinn::CongestionControl};
 
 #[cfg(test)]
 mod tests {

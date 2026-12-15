@@ -36,7 +36,6 @@ bytes = "1"
 json5 = { version = "1.3" }
 lexopt = { version = "0.3" }
 eyre = { version = "0.6" }
-async-trait = "0.1"
 fast-socks5 = { version = "1" }
 rustls.workspace = true
 tracing-test = { version = "0.2" }

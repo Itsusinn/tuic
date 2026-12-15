@@ -22,8 +22,6 @@ wind-core = { workspace = true }
 wind-socks = { workspace = true }
 wind-tuic = { workspace = true, features = ["client", "quinn"] }
 
-async-trait = "0.1"
-
 bytes = { version = "1", default-features = false, features = ["std"] }
 
 clap = { version = "4", features = ["derive"] }

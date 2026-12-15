@@ -55,50 +55,50 @@ async fn chain(ctx: &AppContext) -> eyre::Result<TestChain> {
 #[tokio::test]
 async fn drop_and_parent_cancellation_release_the_tunnel_port() -> eyre::Result<()> {
 	for drop_chain in [true, false] {
-		let ctx = AppContext::default();
+		let ctx = AppHandle::new();
 		let TestChain {
 			chain,
 			endpoint: _endpoint,
 			mut control,
 			proxy: _proxy,
-		} = chain(&ctx).await?;
+		} = chain(&ctx.context()).await?;
 		let addr = chain.peer_addr;
 		let scoped = chain.ctx.clone();
 		assert!(std::net::UdpSocket::bind(addr).is_err());
 		if drop_chain {
 			drop(chain);
 		} else {
-			ctx.token.cancel();
+			ctx.cancel();
 		}
-		ctx.tasks.close();
-		tokio::time::timeout(LIMIT, ctx.tasks.wait()).await?;
-		assert!(scoped.token.is_cancelled());
+
+		tokio::time::timeout(LIMIT, ctx.wait()).await?;
+		assert!(scoped.is_cancelled());
 		assert_eq!(
 			tokio::time::timeout(LIMIT, control.read_u8()).await?.err().map(|e| e.kind()),
 			Some(std::io::ErrorKind::UnexpectedEof)
 		);
 		let _rebound = std::net::UdpSocket::bind(addr)?;
-		assert_eq!(ctx.token.is_cancelled(), !drop_chain);
+		assert_eq!(ctx.is_cancelled(), !drop_chain);
 	}
 	Ok(())
 }
 
 #[tokio::test]
 async fn control_eof_without_reconnect_cancels_only_the_chain() -> eyre::Result<()> {
-	let ctx = AppContext::default();
-	let case = chain(&ctx).await?;
+	let ctx = AppHandle::new();
+	let case = chain(&ctx.context()).await?;
 	drop(case.control);
-	tokio::time::timeout(LIMIT, case.chain.ctx.token.cancelled()).await?;
-	ctx.tasks.close();
-	tokio::time::timeout(LIMIT, ctx.tasks.wait()).await?;
-	assert!(!ctx.token.is_cancelled());
+	tokio::time::timeout(LIMIT, case.chain.ctx.cancelled()).await?;
+
+	tokio::time::timeout(LIMIT, ctx.wait()).await?;
+	assert!(!ctx.is_cancelled());
 	Ok(())
 }
 
 #[tokio::test]
 async fn another_local_sender_cannot_inject_into_the_tunnel() -> eyre::Result<()> {
-	let ctx = AppContext::default();
-	let case = chain(&ctx).await?;
+	let ctx = AppHandle::new();
+	let case = chain(&ctx.context()).await?;
 	let attacker = UdpSocket::bind("127.0.0.1:0").await?;
 	attacker.send_to(b"injected", case.chain.peer_addr).await?;
 	let mut buffer = [0; 256];
@@ -116,7 +116,7 @@ async fn another_local_sender_cannot_inject_into_the_tunnel() -> eyre::Result<()
 	);
 	assert_eq!(payload, b"valid");
 	drop(case);
-	ctx.tasks.close();
-	tokio::time::timeout(LIMIT, ctx.tasks.wait()).await?;
+
+	tokio::time::timeout(LIMIT, ctx.wait()).await?;
 	Ok(())
 }

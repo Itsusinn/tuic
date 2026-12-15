@@ -27,8 +27,11 @@ use rustls::{
 use tempfile::TempDir;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+use tuic_client::plugin::ClientRouter;
 use wind_core::{
-	AbstractInbound, Dispatcher, FlowContext, Outbound, RouteAction, Router, tcp::AbstractTcpStream, udp::UdpStream,
+	AbstractInbound, AppHandle, Dispatcher, InboundStart, Outbound, RoutedFlow,
+	tcp::AbstractTcpStream,
+	udp::{DatagramReceiver, UdpStream},
 };
 use wind_tuic::quiche::TuicheInboundBuilder;
 
@@ -52,24 +55,13 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
 struct NoopOutbound;
 
-#[async_trait::async_trait]
 impl Outbound for NoopOutbound {
-	async fn handle_tcp(&self, _ctx: FlowContext, _stream: Box<dyn AbstractTcpStream + 'static>) -> eyre::Result<()> {
+	async fn handle_tcp<S: AbstractTcpStream + 'static>(&self, _ctx: RoutedFlow, _stream: S) -> eyre::Result<()> {
 		Ok(())
 	}
 
-	async fn handle_udp(&self, _ctx: FlowContext, _udp_stream: UdpStream) -> eyre::Result<()> {
+	async fn handle_udp<D: DatagramReceiver>(&self, _ctx: RoutedFlow, _udp_stream: UdpStream<D>) -> eyre::Result<()> {
 		Ok(())
-	}
-}
-
-/// Router that forwards everything to the `"default"` outbound handler.
-struct ForwardRouter;
-
-impl Router for ForwardRouter {
-	#[allow(clippy::manual_async_fn)]
-	fn route(&self, _ctx: &FlowContext) -> impl std::future::Future<Output = eyre::Result<RouteAction>> + Send {
-		async { Ok(RouteAction::Forward("default".to_string())) }
 	}
 }
 
@@ -183,13 +175,13 @@ async fn quiche_certificate_hot_reload() -> eyre::Result<()> {
 		.await?;
 	let store = inbound.cert_store();
 
-	let mut dispatcher = Dispatcher::new(ForwardRouter);
-	dispatcher.add_handler("default", Arc::new(NoopOutbound));
+	let mut dispatcher = Dispatcher::new(ClientRouter, AppHandle::new().context());
+	dispatcher.add_handler("default", Arc::new(NoopOutbound))?;
 	// Kept out of a bare `tokio::spawn(...)`: the handle is what lets the test
 	// observe the listener actually stopping instead of being torn down
 	// implicitly when the runtime is dropped.
 	let mut listener = tokio::spawn(async move {
-		let _ = inbound.listen(&dispatcher).await;
+		let _ = inbound.listen(InboundStart::standalone(dispatcher)).await;
 	});
 
 	// Wait for the listener to bind and report its OS-assigned address.
