@@ -204,6 +204,7 @@ impl Inbound {
 				max_concurrent_uni_streams: 512,
 				send_window: quinn.send_window,
 				receive_window: quinn.receive_window,
+				max_conn_receive_window: crate::config::default_connection_window(quinn.receive_window.into()).map(u64::from),
 				zero_rtt: cfg.zero_rtt_handshake,
 				early_auth: cfg.experimental.early_auth,
 				handshake_buffer: cfg.experimental.handshake_buffer,
@@ -295,12 +296,6 @@ async fn quinn_tls(ctx: &AppContext, tls: &TlsConfig, source: CertificateSource,
 pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::ConnectionOpts {
 	let quiche = &cfg.backend.quiche;
 	wind_tuic::quiche::ConnectionOpts {
-		max_idle_timeout: quiche.max_idle_time,
-		max_concurrent_bi_streams: quiche.max_concurrent_bi_streams,
-		max_concurrent_uni_streams: quiche.max_concurrent_uni_streams,
-		send_window: quiche.send_window,
-		receive_window: quiche.receive_window,
-		congestion_control: quiche.congestion_control.controller.into(),
 		cc: wind_tuic::CongestionTuning {
 			initial_cwnd_bytes: quiche.congestion_control.initial_window,
 			max_outstanding_sent_packets: quiche.max_outstanding_sent_packets,
@@ -312,7 +307,7 @@ pub(crate) fn quiche_connection_opts(cfg: &Config) -> wind_tuic::quiche::Connect
 		} else {
 			cfg.tls.alpn.iter().map(|s| s.as_bytes().to_vec()).collect()
 		},
-		..Default::default()
+		..quiche.connection_opts()
 	}
 }
 

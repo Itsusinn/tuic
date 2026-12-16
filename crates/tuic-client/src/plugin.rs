@@ -420,7 +420,12 @@ async fn dial_quinn(ctx: Arc<AppContext>, relay: Relay) -> eyre::Result<Establis
 			socket_wrapper: None,
 			crypto_wrapper: None,
 		};
-		let outbound = TuicOutbound::new_with_transport_and_auth(ctx, opts, transport, relay.early_auth).await?;
+		let outbound = match crate::config::default_connection_window(relay.receive_window.into()) {
+			Some(window) => {
+				TuicOutbound::new_with_connection_window(ctx, opts, transport, relay.early_auth, window.into()).await?
+			}
+			None => TuicOutbound::new_with_transport_and_auth(ctx, opts, transport, relay.early_auth).await?,
+		};
 		Ok(ConnectedRelay::Quinn(Box::new(outbound)))
 	})
 	.await
@@ -449,18 +454,12 @@ async fn connect_quiche(path: RelayPath, relay: Relay) -> eyre::Result<Establish
 	let sni = server_name(&relay);
 
 	let connection = ConnectionOpts {
-		max_idle_timeout: relay.quiche.max_idle_time,
-		max_concurrent_bi_streams: relay.quiche.max_concurrent_bi_streams,
-		max_concurrent_uni_streams: relay.quiche.max_concurrent_uni_streams,
-		send_window: relay.quiche.send_window,
-		receive_window: relay.quiche.receive_window,
-		congestion_control: relay.quiche.congestion_control.controller.into(),
 		udp_relay_mode: match relay.udp_relay_mode {
 			UdpRelayMode::Native => QuicheUdpRelayMode::Datagram,
 			UdpRelayMode::Quic => QuicheUdpRelayMode::Stream,
 		},
 		enable_0rtt: relay.zero_rtt_handshake || relay.quiche.zero_rtt,
-		..Default::default()
+		..relay.quiche.connection_opts()
 	};
 
 	let opts = TuicheOutboundOpts {

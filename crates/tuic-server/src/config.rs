@@ -285,29 +285,10 @@ pub struct Config {
 	pub __restful_server: Option<SocketAddr>,
 }
 
-/// QUIC backend selection plus per-backend transport tuning.
-#[derive(Deserialize, Serialize, Educe, Clone)]
-#[educe(Default)]
-#[serde(default, deny_unknown_fields)]
-pub struct BackendConfig {
-	/// Which QUIC implementation to run.
-	pub mode: BackendMode,
-	/// Tuning for the quinn backend (`wind-tuic`).
-	pub quinn: QuinnConfig,
-	/// Tuning for the tokio-quiche backend (`wind-tuiche`).
-	pub quiche: QuicheConfig,
-}
-
-/// Selects the inbound QUIC implementation.
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum BackendMode {
-	/// quinn-based backend (`wind-tuic`). The default, fully-featured backend.
-	#[default]
-	Quinn,
-	/// Experimental tokio-quiche backend, available on targets other than LoongArch64.
-	Quiche,
-}
+#[path = "../../backend.rs"]
+mod backend;
+pub(crate) use backend::default_connection_window;
+pub use backend::{BackendConfig, BackendMode};
 
 const PREFER_POST_QUANTUM_DEFAULT: bool = true;
 
@@ -399,7 +380,7 @@ pub struct LegacyCamouflageConfig {
 }
 
 /// Transport tuning for the quinn backend (`wind-tuic`).
-#[derive(Deserialize, Serialize, Educe, Clone)]
+#[derive(Debug, Deserialize, Serialize, Educe, Clone)]
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuinnConfig {
@@ -417,10 +398,10 @@ pub struct QuinnConfig {
 	#[educe(Default = true)]
 	pub pmtu: bool,
 
-	#[educe(Default = 16777216)]
+	#[educe(Default(expression = backend::DEFAULT_SEND_WINDOW))]
 	pub send_window: u64,
 
-	#[educe(Default = 8388608)]
+	#[educe(Default(expression = backend::DEFAULT_RECEIVE_WINDOW))]
 	pub receive_window: u32,
 
 	#[serde(with = "humantime_serde")]
@@ -429,7 +410,7 @@ pub struct QuinnConfig {
 }
 
 /// Transport tuning for the tokio-quiche backend (`wind-tuiche`).
-#[derive(Deserialize, Serialize, Educe, Clone)]
+#[derive(Debug, Deserialize, Serialize, Educe, Clone)]
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuicheConfig {
@@ -449,10 +430,10 @@ pub struct QuicheConfig {
 	#[educe(Default = 100)]
 	pub max_concurrent_uni_streams: u64,
 
-	#[educe(Default = 16777216)]
+	#[educe(Default(expression = backend::DEFAULT_SEND_WINDOW))]
 	pub send_window: u64,
 
-	#[educe(Default = 8388608)]
+	#[educe(Default(expression = u64::from(backend::DEFAULT_RECEIVE_WINDOW)))]
 	pub receive_window: u64,
 
 	/// Enable 0-RTT early data (replayable; see the quinn backend's warning).
@@ -543,7 +524,7 @@ pub struct OutboundRule {
 	pub allow_udp: Option<bool>,
 }
 
-#[derive(Deserialize, Serialize, Educe, Clone)]
+#[derive(Debug, Deserialize, Serialize, Educe, Clone)]
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CongestionControlConfig {
@@ -552,7 +533,7 @@ pub struct CongestionControlConfig {
 	pub initial_window: u64,
 }
 
-#[derive(Deserialize, Serialize, Default, Clone)]
+#[derive(Debug, Deserialize, Serialize, Default, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuicheCongestionControlConfig {
 	pub controller: CongestionController,
@@ -656,7 +637,16 @@ impl<'de> Deserialize<'de> for Config {
 		use serde::de::Error;
 		let mut values = figment::value::Dict::deserialize(deserializer)?;
 		migrate_sections(&mut values).map_err(D::Error::custom)?;
-		Self::deserialize(&figment::value::Value::from(values)).map_err(D::Error::custom)
+		let values = figment::value::Value::from(values);
+		let mut cfg = Self::deserialize(&values).map_err(D::Error::custom)?;
+		// Resolve the oldest Quinn aliases while we can still distinguish
+		// an explicit shared window from a default of the same size.
+		let shared_send = values.find_ref("backend.send_window").map(|_| cfg.backend.quinn.send_window);
+		let shared_receive = values
+			.find_ref("backend.receive_window")
+			.map(|_| cfg.backend.quinn.receive_window);
+		cfg.migrate_quinn_windows(shared_send, shared_receive);
+		Ok(cfg)
 	}
 }
 
@@ -769,6 +759,19 @@ fn generate_random_alphanumeric_string(min: usize, max: usize) -> String {
 }
 
 impl Config {
+	#[allow(deprecated)]
+	fn migrate_quinn_windows(&mut self, shared_send: Option<u64>, shared_receive: Option<u32>) {
+		if let Some(quic) = self.__quic.take() {
+			self.backend.quinn = quic;
+		}
+		if let Some(send) = shared_send.or(self.__send_window.take()) {
+			self.backend.quinn.send_window = send;
+		}
+		if let Some(receive) = shared_receive.or(self.__receive_window.take()) {
+			self.backend.quinn.receive_window = receive;
+		}
+	}
+
 	fn validate(&self) -> eyre::Result<()> {
 		eyre::ensure!(
 			!(self.experimental.early_auth
@@ -817,11 +820,9 @@ impl Config {
 		// A deprecated top-level `[quic]` section is applied first (as a
 		// whole), then the even-older flat scalar keys override individual
 		// fields, so the historical precedence (flat keys win) is preserved.
+		self.migrate_quinn_windows(None, None);
 		#[allow(deprecated)]
 		{
-			if let Some(quic) = self.__quic.take() {
-				self.backend.quinn = quic;
-			}
 			if let Some(congestion_control) = self.__congestion_control.take() {
 				self.backend.quinn.congestion_control.controller = congestion_control;
 			}
@@ -830,12 +831,6 @@ impl Config {
 			}
 			if let Some(initial_window) = self.__initial_window.take() {
 				self.backend.quinn.congestion_control.initial_window = initial_window;
-			}
-			if let Some(send_window) = self.__send_window.take() {
-				self.backend.quinn.send_window = send_window;
-			}
-			if let Some(receive_window) = self.__receive_window.take() {
-				self.backend.quinn.receive_window = receive_window;
 			}
 			if let Some(initial_mtu) = self.__initial_mtu.take() {
 				self.backend.quinn.initial_mtu = initial_mtu;
@@ -1574,6 +1569,71 @@ prefer-post-quantum = false
 
 		// Call parse_config with the CLI and env_state
 		parse_config(cli, env_state).await
+	}
+
+	#[tokio::test]
+	async fn shared_windows_override_old_server_fields_independently() -> eyre::Result<()> {
+		let text = r#"
+send_window = 111
+receive_window = 222
+[quic]
+send_window = 333
+receive_window = 444
+initial_mtu = 1400
+[backend]
+receive_window = 8388608
+[backend.quiche]
+send_window = 555
+receive_window = 666
+"#;
+		let mut cfg = test_parse_config(text, ".toml").await?;
+		cfg.migrate();
+		assert_eq!(cfg.backend.quinn.initial_mtu, 1400);
+		assert_eq!(cfg.backend.quinn.send_window, 111);
+		assert_eq!(cfg.backend.quiche.send_window, 555);
+		assert_eq!(cfg.backend.quinn.receive_window, 8 * 1024 * 1024);
+		assert_eq!(cfg.backend.quiche.receive_window, 8 * 1024 * 1024);
+		let output = toml::to_string(&cfg)?;
+		assert_eq!(output.matches("receive_window =").count(), 1);
+		let parsed = test_parse_config(&output, ".toml").await?;
+		assert_eq!(parsed.backend.quinn.send_window, 111);
+		assert_eq!(parsed.backend.quiche.send_window, 555);
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn shared_windows_report_the_invalid_field() -> eyre::Result<()> {
+		for (key, bad) in [
+			("send_window", "-1"),
+			("receive_window", "4294967296"),
+			("receive_window", "null"),
+		] {
+			let text = format!(r#"{{"backend":{{"{key}":{bad}}}}}"#);
+			let error = test_parse_config(&text, ".json")
+				.await
+				.err()
+				.ok_or_else(|| eyre::eyre!("accepted invalid {key}"))?;
+			assert!(error.to_string().contains(&format!("backend.{key}")), "{error:#}");
+		}
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn shared_windows_in_server_files() -> eyre::Result<()> {
+		for (text, ext) in [
+			(
+				r#"{backend:{mode:"quiche",send_window:123456,receive_window:654321}}"#,
+				".json5",
+			),
+			("backend:\n  send_window: 123456\n  receive_window: 654321", ".yaml"),
+		] {
+			let cfg = test_parse_config(text, ext).await?;
+			let q = &cfg.backend.quinn;
+			let c = &cfg.backend.quiche;
+			assert_eq!((q.send_window, q.receive_window), (123456, 654321));
+			assert_eq!((c.send_window, c.receive_window), (123456, 654321));
+		}
+		Ok(())
 	}
 
 	#[tokio::test]

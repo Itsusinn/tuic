@@ -206,10 +206,10 @@ pub struct TlsConfig {
 pub struct QuinnConfig {
 	pub congestion_control: CongestionControlConfig,
 
-	#[educe(Default = 16777216)]
+	#[educe(Default(expression = backend::DEFAULT_SEND_WINDOW))]
 	pub send_window: u64,
 
-	#[educe(Default = 8388608)]
+	#[educe(Default(expression = backend::DEFAULT_RECEIVE_WINDOW))]
 	pub receive_window: u32,
 
 	#[educe(Default = 1200)]
@@ -244,10 +244,10 @@ pub struct QuicheConfig {
 	#[educe(Default = 100)]
 	pub max_concurrent_uni_streams: u64,
 
-	#[educe(Default = 16777216)]
+	#[educe(Default(expression = backend::DEFAULT_SEND_WINDOW))]
 	pub send_window: u64,
 
-	#[educe(Default = 8388608)]
+	#[educe(Default(expression = u64::from(backend::DEFAULT_RECEIVE_WINDOW)))]
 	pub receive_window: u64,
 
 	/// Enable 0-RTT early data, in addition to the shared
@@ -264,25 +264,10 @@ pub struct CongestionControlConfig {
 	pub controller: CongestionControl,
 }
 
-#[derive(Debug, Clone, Deserialize, serde::Serialize, Educe)]
-#[educe(Default)]
-#[serde(default, deny_unknown_fields)]
-pub struct BackendConfig {
-	pub mode: BackendMode,
-	pub quinn: QuinnConfig,
-	pub quiche: QuicheConfig,
-}
-
-/// Selects the QUIC implementation.
-///
-/// LoongArch64 builds support Quinn. Other targets also provide Quiche.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BackendMode {
-	#[default]
-	Quinn,
-	Quiche,
-}
+#[path = "../../backend.rs"]
+mod backend;
+pub(crate) use backend::default_connection_window;
+pub use backend::{BackendConfig, BackendMode};
 
 // List each shared field once. Both directions use exhaustive struct literals,
 // so adding a field to either layout requires updating the same mapping.
@@ -912,9 +897,7 @@ fn migrate_relay(values: &mut figment::value::Dict) -> eyre::Result<()> {
 			}
 		}
 	}
-	tracing::warn!(
-		"The [relay] section is deprecated; use top-level connection fields, [tls], and [backend.quinn]/[backend.quiche]"
-	);
+	tracing::warn!("The [relay] section is deprecated; use top-level connection fields, [tls], and [backend]");
 	if !ignored_quinn_only.is_empty() {
 		tracing::warn!(
 			"legacy [relay] transport keys {} have no quiche equivalent and were kept under [backend.quinn]; they take effect \
@@ -1336,6 +1319,58 @@ fast_handshake_recovery = false
 	}
 
 	#[test]
+	fn shared_windows_override_legacy_values_independently() -> eyre::Result<()> {
+		let text = r#"
+server = "localhost:8443"
+password = "test"
+[backend]
+mode = "quiche"
+send_window = 16777216
+[backend.quinn]
+send_window = 10
+receive_window = 111
+[relay]
+send_window = 20
+receive_window = 222
+"#;
+		let cfg = test_parse_config(text, ".toml")?;
+		assert_eq!(cfg.relay.send_window, 16 * 1024 * 1024);
+		assert_eq!(cfg.relay.quiche.send_window, cfg.relay.send_window);
+		assert_eq!(cfg.relay.receive_window, 111);
+		assert_eq!(cfg.relay.quiche.receive_window, 222);
+
+		let output = toml::to_string(&cfg)?;
+		let parsed: Config = toml::from_str(&output)?;
+		assert_eq!(parsed.relay.receive_window, 111);
+		assert_eq!(parsed.relay.quiche.receive_window, 222);
+		assert_eq!(output.matches("send_window =").count(), 1);
+		Ok(())
+	}
+
+	#[test]
+	fn shared_windows_in_client_files() -> eyre::Result<()> {
+		for (text, ext) in [
+			(
+				r#"{server:"localhost:8443",password:"test",backend:{send_window:123456,receive_window:654321}}"#,
+				".json5",
+			),
+			(
+				"server: localhost:8443\npassword: test\nbackend:\n  mode: quiche\n  send_window: 123456\n  receive_window: \
+				 654321",
+				".yaml",
+			),
+		] {
+			let cfg = test_parse_config(text, ext)?;
+			assert_eq!((cfg.relay.send_window, cfg.relay.receive_window), (123456, 654321));
+			assert_eq!(
+				(cfg.relay.quiche.send_window, cfg.relay.quiche.receive_window),
+				(123456, 654321)
+			);
+		}
+		Ok(())
+	}
+
+	#[test]
 	fn modern_layout_across_formats() {
 		for (content, extension) in
 			[
@@ -1517,7 +1552,7 @@ initial_mtu = 1400
 		assert_eq!(parsed.relay.initial_mtu, 1400);
 		// The untouched quiche table keeps its own defaults.
 		assert_eq!(parsed.relay.quiche.congestion_control.controller, CongestionControl::Bbr);
-		assert_eq!(parsed.relay.quiche.send_window, 16777216);
+		assert_eq!(parsed.relay.quiche.send_window, 20 * 1024 * 1024);
 	}
 
 	#[test]
@@ -1724,7 +1759,7 @@ receive_window = 222
 		assert_eq!(config.relay.timeout, Duration::from_secs(8));
 		assert_eq!(config.relay.heartbeat, Duration::from_secs(3));
 		assert!(!config.relay.disable_native_certs);
-		assert_eq!(config.relay.send_window, 16 * 1024 * 1024);
+		assert_eq!(config.relay.send_window, 20 * 1024 * 1024);
 		assert_eq!(config.relay.receive_window, 8 * 1024 * 1024);
 		assert_eq!(config.relay.initial_mtu, 1200);
 		assert_eq!(config.relay.min_mtu, 1200);
