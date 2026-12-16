@@ -80,10 +80,15 @@ impl Harness {
 	}
 
 	async fn wait_online(&self, expected: usize) -> eyre::Result<()> {
+		self.wait_online_with_timeout(expected, TIMEOUT).await
+	}
+
+	async fn wait_online_with_timeout(&self, expected: usize, limit: Duration) -> eyre::Result<()> {
 		let api = self.server.restful_addr.ok_or_else(|| eyre::eyre!("missing RESTful API"))?;
 		let client = reqwest::Client::new();
 		let expected_peers = vec![self.endpoint.local_addr()?; expected];
-		timeout(TIMEOUT, async {
+		let mut observed = None;
+		timeout(limit, async {
 			loop {
 				let online = client.get(format!("http://{api}/online")).send().await?.error_for_status()?;
 				let counts: HashMap<Uuid, usize> = serde_json::from_str(&online.text().await?)?;
@@ -95,15 +100,19 @@ impl Harness {
 					.await?
 					.error_for_status()?;
 				let peers: HashMap<Uuid, Vec<SocketAddr>> = serde_json::from_str(&detail.text().await?)?;
-				if counts.get(&self.user).copied().unwrap_or_default() == expected
-					&& peers.get(&self.user).map(Vec::as_slice).unwrap_or_default() == expected_peers
-				{
+				let count = counts.get(&self.user).copied().unwrap_or_default();
+				let addresses = peers.get(&self.user).map(Vec::as_slice).unwrap_or_default();
+				observed = Some((count, addresses.len()));
+				if count == expected && addresses == expected_peers {
 					return Ok::<_, eyre::Report>(());
 				}
 				tokio::time::sleep(Duration::from_millis(10)).await;
 			}
 		})
-		.await?
+		.await
+		.map_err(|_| {
+			eyre::eyre!("expected {expected} online peers within {limit:?}, last (online, detailed) counts: {observed:?}")
+		})?
 	}
 }
 
@@ -199,7 +208,10 @@ async fn quiche_management_tracks_and_kicks_the_admitted_connection() -> eyre::R
 	let result: serde_json::Value = serde_json::from_str(&kick.text().await?)?;
 	assert_eq!(result["kicked"], 1);
 	timeout(TIMEOUT, first.closed()).await?;
-	harness.wait_online(0).await?;
+	// Quiche waits three probe timeouts before publishing final stats and
+	// releasing the slot. On slow targets this can outlast the client close
+	// by more than the usual five-second request deadline.
+	harness.wait_online_with_timeout(0, Duration::from_secs(30)).await?;
 	let replacement = harness.authenticate().await?;
 	assert_admitted(&replacement).await?;
 	replacement.close(0u32.into(), b"done");
