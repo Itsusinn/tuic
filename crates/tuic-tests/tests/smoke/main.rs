@@ -6,6 +6,22 @@ mod relay;
 use tuic_tests::Backend;
 
 #[tokio::test]
+async fn bbr3_lfn_relay() -> eyre::Result<()> {
+	use tokio::time::{Duration, timeout};
+	use wind_tuic::quinn::CongestionControl;
+
+	let deadline = Duration::from_secs(20);
+	let pair = timeout(
+		deadline,
+		tuic_tests::TestPair::start_quinn_with_controller(CongestionControl::Bbr3Lfn),
+	)
+	.await?;
+	let result = timeout(deadline, relay::exchange(&pair.socks5_addr())).await;
+	pair.shutdown().await;
+	result?
+}
+
+#[tokio::test]
 async fn quinn_server_quinn_client() -> eyre::Result<()> {
 	relay::exercise(Backend::Quinn, Backend::Quinn, false).await
 }

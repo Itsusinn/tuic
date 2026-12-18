@@ -26,6 +26,9 @@ runner = "qemu-user"
 
 [target.i686-unknown-linux-musl]
 runner = "qemu-user"
+# Run tests serially under i686 musl emulation so competing QUIC handshakes
+# do not exhaust the relay and shutdown deadlines.
+env.passthrough = ["RUST_TEST_THREADS=1"]
 
 [target.mips-unknown-linux-musl]
 image = "ghcr.io/cross-rs/mips-unknown-linux-musl:edge"

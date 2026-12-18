@@ -260,6 +260,7 @@ pub struct QuicheConfig {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CongestionControlConfig {
+	/// Use `bbr3-lfn` to select Bbr3Lfn on the Quinn backend.
 	#[educe(Default(expression = CongestionControl::Bbr))]
 	pub controller: CongestionControl,
 }
@@ -1399,6 +1400,16 @@ password = "test"
 				assert_eq!(config.relay.congestion_control, CongestionControl::Cubic);
 			}
 		}
+	}
+
+	#[test]
+	fn bbr3_lfn_client_config() {
+		let config = test_parse_config(
+			"server = 'example.com:8443'\npassword = 'test'\n[backend.quinn.congestion_control]\ncontroller = 'bbr3-lfn'",
+			".toml",
+		)
+		.unwrap();
+		assert_eq!(config.relay.congestion_control, CongestionControl::Bbr3Lfn);
 	}
 
 	#[test]

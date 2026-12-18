@@ -528,6 +528,7 @@ pub struct OutboundRule {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CongestionControlConfig {
+	/// Use `bbr3-lfn` to select Bbr3Lfn on the Quinn backend.
 	pub controller: CongestionController,
 	#[educe(Default = 1048576)]
 	pub initial_window: u64,
@@ -2087,6 +2088,19 @@ addr = "   "
 		let result = test_parse_config(config, ".toml").await.unwrap();
 		// Should have 3 rules
 		assert_eq!(result.acl.len(), 3);
+	}
+
+	#[tokio::test]
+	async fn bbr3_lfn_server_config() {
+		let config = test_parse_config(
+			"server = '127.0.0.1:8443'\n[backend.quinn.congestion_control]\ncontroller = 'bbr3-lfn'\ninitial_window = 40500",
+			".toml",
+		)
+		.await
+		.unwrap();
+		let cc = config.backend.quinn.congestion_control;
+		assert_eq!(cc.controller, CongestionController::Bbr3Lfn);
+		assert_eq!(cc.initial_window, 40500);
 	}
 
 	#[tokio::test]

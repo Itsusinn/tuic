@@ -259,6 +259,20 @@ impl TestPair {
 
 	/// Start a pair with independently selected server and client backends.
 	pub async fn start_with_client(server_backend: Backend, client_backend: Backend, zero_rtt: bool) -> Self {
+		Self::start_pair(server_backend, client_backend, zero_rtt, None).await
+	}
+
+	/// Use the same Quinn congestion controller on both ends of the relay.
+	pub async fn start_quinn_with_controller(controller: wind_tuic::quinn::CongestionControl) -> Self {
+		Self::start_pair(Backend::Quinn, Backend::Quinn, false, Some(controller)).await
+	}
+
+	async fn start_pair(
+		server_backend: Backend,
+		client_backend: Backend,
+		zero_rtt: bool,
+		controller: Option<wind_tuic::quinn::CongestionControl>,
+	) -> Self {
 		install_crypto_provider();
 
 		let uuid = Uuid::new_v4();
@@ -271,16 +285,22 @@ impl TestPair {
 
 		let server_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
 		let label = format!("{}+{}", server_backend.label(), client_backend.label());
-		let scfg = match server_backend {
+		let mut scfg = match server_backend {
 			Backend::Quinn => quinn_server_config(server_addr, data_dir.path().to_path_buf(), uuid, password, zero_rtt),
 			Backend::Quiche => quiche_server_config(server_addr, data_dir.path().to_path_buf(), uuid, password, zero_rtt),
 		};
 
+		if let Some(cc) = controller {
+			scfg.backend.quinn.congestion_control.controller = cc;
+		}
 		let server = tuic_server::run(scfg)
 			.await
 			.unwrap_or_else(|e| panic!("[{label} test] tuic-server failed to start: {e:#}"));
 
-		let ccfg = tuic_client_config(server.local_addr.port(), 0, uuid, password, zero_rtt, client_backend);
+		let mut ccfg = tuic_client_config(server.local_addr.port(), 0, uuid, password, zero_rtt, client_backend);
+		if let Some(cc) = controller {
+			ccfg.relay.congestion_control = cc;
+		}
 		let client = tuic_client::run(ccfg)
 			.await
 			.unwrap_or_else(|e| panic!("[{label} test] tuic-client failed to start: {e:#}"));
