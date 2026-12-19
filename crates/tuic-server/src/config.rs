@@ -12,7 +12,6 @@ use figment::{
 	Figment,
 	providers::{Format, Toml, Yaml},
 };
-use figment_json5::Json5;
 use rand::{RngExt, distr::Alphanumeric, rng};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tracing::{level_filters::LevelFilter, warn};
@@ -25,6 +24,10 @@ use crate::{
 	legacy::AclRule,
 	utils::{CongestionController, StackPrefer},
 };
+
+#[path = "../../json5_format.rs"]
+mod json5_format;
+use json5_format::Json5;
 
 /// Environment state for configuration parsing
 #[derive(Debug, Clone, Default)]
@@ -123,7 +126,7 @@ impl Default for RestfulConfig {
 }
 
 fn default_restful_addr() -> SocketAddr {
-	"127.0.0.1:13471".parse().unwrap()
+	SocketAddr::from((Ipv4Addr::LOCALHOST, 13471))
 }
 
 #[derive(Deserialize, Serialize, Educe)]
@@ -134,7 +137,7 @@ pub struct Config {
 	pub log_level: LogLevel,
 	#[serde(default)]
 	pub log: LogConfig,
-	#[educe(Default(expression = "[::]:8443".parse().unwrap()))]
+	#[educe(Default(expression = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 8443))))]
 	pub server: SocketAddr,
 	pub users: HashMap<Uuid, String>,
 	pub tls: TlsConfig,

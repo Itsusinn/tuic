@@ -717,11 +717,11 @@ fn address_to_rule_types(addr: &AclAddress) -> Vec<wrule::RuleType> {
 			vec![wrule::RuleType::DomainSuffix(stripped.to_string())]
 		}
 		AclAddress::Localhost => {
-			// Expand to loopback CIDRs (127.0.0.0/8 + ::1/128)
-			vec![
-				wrule::RuleType::IpCidr("127.0.0.0/8".parse().unwrap()),
-				wrule::RuleType::IpCidr("::1/128".parse().unwrap()),
-			]
+			use std::net::{Ipv4Addr, Ipv6Addr};
+
+			const V4: ipnet::Ipv4Net = ipnet::Ipv4Net::new_assert(Ipv4Addr::new(127, 0, 0, 0), 8);
+			const V6: ipnet::Ipv6Net = ipnet::Ipv6Net::new_assert(Ipv6Addr::LOCALHOST, 128);
+			vec![wrule::RuleType::IpCidr(V4.into()), wrule::RuleType::IpCidr(V6.into())]
 		}
 		AclAddress::Private => {
 			// RFC 1918 + link-local + loopback
@@ -1932,20 +1932,29 @@ addr = "private"
 	}
 
 	#[test]
-	fn convert_localhost_acl_expands_to_two_cidrs() {
+	fn convert_localhost_acl_expands_to_two_cidrs() -> eyre::Result<()> {
 		let acl = AclRule {
 			outbound: "reject".into(),
 			addr: AclAddress::Localhost,
 			ports: None,
 			hijack: None,
 		};
-		let rules = acl_rule_to_rules(&acl).unwrap();
+		let rules = acl_rule_to_rules(&acl)?;
 		assert_eq!(rules.len(), 2); // 127.0.0.0/8 + ::1/128
-		let ctx = wrule::MatchContext {
-			dst_ip: Some("127.0.0.1".parse().unwrap()),
-			..Default::default()
-		};
-		assert!(rules[0].matches(&ctx));
+		for (ip, expected) in [
+			("127.0.0.1", true),
+			("127.255.255.254", true),
+			("126.0.0.1", false),
+			("::1", true),
+			("::", false),
+		] {
+			let ctx = wrule::MatchContext {
+				dst_ip: Some(ip.parse()?),
+				..Default::default()
+			};
+			assert_eq!(rules.iter().any(|rule| rule.matches(&ctx)), expected, "{ip}");
+		}
+		Ok(())
 	}
 
 	#[test]

@@ -5,7 +5,7 @@
 //! leave the client running without the configured forwarder. Conversely, a
 //! free port must stay bound for the whole lifetime of the client.
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
 use tuic_client::{Config, config::UdpForward};
 
@@ -14,18 +14,15 @@ use tuic_client::{Config, config::UdpForward};
 /// The port is read back from a `:0` bind and the probe socket is released
 /// immediately; this mirrors the existing tunnel tests and is only used to give
 /// the client a concrete (non-zero) port to bind.
-fn free_udp_addr() -> std::net::SocketAddr {
-	let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a loopback UDP socket");
-	let addr = probe.local_addr().expect("read the bound address");
-	drop(probe);
-	addr
+fn free_udp_addr() -> std::io::Result<std::net::SocketAddr> {
+	std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
 }
 
 /// A config whose relay connection stays lazy, so startup only touches the
 /// local inbounds.
 fn config_with_udp_forward(listen: std::net::SocketAddr) -> Config {
 	let mut cfg = Config::default();
-	cfg.local.server = "127.0.0.1:0".parse().expect("parse the SOCKS5 listen address");
+	cfg.local.server = (Ipv4Addr::LOCALHOST, 0).into();
 	cfg.local.udp_forward.push(UdpForward {
 		listen,
 		remote: ("127.0.0.1".to_string(), 9),
@@ -56,8 +53,8 @@ async fn taken_udp_forward_port_aborts_startup() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn udp_forward_port_stays_bound_while_the_client_runs() {
-	let listen = free_udp_addr();
+async fn udp_forward_port_stays_bound_while_the_client_runs() -> eyre::Result<()> {
+	let listen = free_udp_addr()?;
 
 	let client = tokio::time::timeout(Duration::from_secs(10), tuic_client::run(config_with_udp_forward(listen)))
 		.await
@@ -73,4 +70,5 @@ async fn udp_forward_port_stays_bound_while_the_client_runs() {
 	);
 
 	client.shutdown().await;
+	Ok(())
 }

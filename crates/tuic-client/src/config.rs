@@ -1,6 +1,6 @@
 use std::{
 	io::Error as IoError,
-	net::{IpAddr, SocketAddr},
+	net::{IpAddr, Ipv4Addr, SocketAddr},
 	path::PathBuf,
 	sync::Arc,
 	time::Duration,
@@ -13,13 +13,16 @@ use figment::{
 	Figment,
 	providers::{Format, Serialized, Toml, Yaml},
 };
-use figment_json5::Json5;
 use humantime::Duration as HumanDuration;
 use serde::{Deserialize, Deserializer, de::Error as DeError};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::utils::{CongestionControl, StackPrefer, UdpRelayMode};
+
+#[path = "../../json5_format.rs"]
+mod json5_format;
+use json5_format::Json5;
 
 const PREFER_POST_QUANTUM_DEFAULT: bool = true;
 
@@ -572,7 +575,7 @@ pub struct ProxyConfig {
 #[serde(deny_unknown_fields, default)]
 #[derive(Clone)]
 pub struct Local {
-	#[educe(Default(expression = "127.0.0.1:1080".parse().unwrap()))]
+	#[educe(Default(expression = SocketAddr::from((Ipv4Addr::LOCALHOST, 1080))))]
 	pub server: SocketAddr,
 
 	#[educe(Default = None)]
@@ -1690,6 +1693,12 @@ receive_window = 222
 		assert_eq!(config.log_level, "info");
 		assert_eq!(config.relay.server.0, "example.com");
 		assert_eq!(config.relay.server.1, 8443);
+	}
+
+	#[test]
+	fn test_json5_syntax_error_identifies_file() {
+		let result = test_parse_config("{ relay: ", ".json5");
+		assert!(result.is_err_and(|error| error.to_string().contains("config.json5")));
 	}
 
 	#[test]

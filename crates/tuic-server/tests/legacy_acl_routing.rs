@@ -19,8 +19,8 @@ use wind_core::{
 	types::TargetAddr,
 };
 
-fn ipv4(addr: &str, port: u16) -> TargetAddr {
-	TargetAddr::IPv4(addr.parse::<Ipv4Addr>().unwrap(), port)
+fn ipv4(addr: [u8; 4], port: u16) -> TargetAddr {
+	TargetAddr::IPv4(Ipv4Addr::from(addr), port)
 }
 
 /// Minimal context; the `tcp` flag selects the network type.
@@ -56,7 +56,7 @@ async fn legacy_acl_compiles_and_matches() {
 
 	// Private destination → rejected by the first ACL rule.
 	let priv_action = engine
-		.route(RouteRequest::Flow(&fc(&ipv4("192.168.1.5", 1234), true)))
+		.route(RouteRequest::Flow(&fc(&ipv4([192, 168, 1, 5], 1234), true)))
 		.await
 		.unwrap()
 		.action;
@@ -64,7 +64,7 @@ async fn legacy_acl_compiles_and_matches() {
 
 	// 1.1.1.1:443/tcp → proxy.
 	let proxy_action = engine
-		.route(RouteRequest::Flow(&fc(&ipv4("1.1.1.1", 443), true)))
+		.route(RouteRequest::Flow(&fc(&ipv4([1, 1, 1, 1], 443), true)))
 		.await
 		.unwrap()
 		.action;
@@ -72,7 +72,7 @@ async fn legacy_acl_compiles_and_matches() {
 
 	// 1.1.1.1:443/udp → no ACL match (tcp-only), falls through to default.
 	let udp_action = engine
-		.route(RouteRequest::Flow(&fc(&ipv4("1.1.1.1", 443), false)))
+		.route(RouteRequest::Flow(&fc(&ipv4([1, 1, 1, 1], 443), false)))
 		.await
 		.unwrap()
 		.action;
@@ -95,7 +95,7 @@ async fn legacy_acl_rules_precede_clash_rules() {
 	let engine = AclEngine::builder("direct").rules(rules).build().unwrap();
 
 	let action = engine
-		.route(RouteRequest::Flow(&fc(&ipv4("1.1.1.1", 443), true)))
+		.route(RouteRequest::Flow(&fc(&ipv4([1, 1, 1, 1], 443), true)))
 		.await
 		.unwrap()
 		.action;

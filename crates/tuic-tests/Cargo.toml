@@ -33,12 +33,9 @@ tuic-server = { path = "../tuic-server", default-features = false }
 wind-tuic = { workspace = true, features = ["server", "client", "quinn", "masquerade"] }
 
 bytes = "1"
-json5 = { version = "1.3" }
-lexopt = { version = "0.3" }
 eyre = { version = "0.6" }
 fast-socks5 = { version = "1" }
 rustls.workspace = true
-tracing-test = { version = "0.2" }
 tracing = "0.1"
 tokio = { version = "1", features = ["full"] }
 aws-lc-rs.workspace = true
@@ -61,6 +58,8 @@ wind-tuic = { workspace = true, features = ["quiche"] }
 boring = { version = "5", default-features = false }
 
 [dev-dependencies]
+json5.workspace = true
+tracing-test = "0.2"
 quinn = { workspace = true, default-features = false, features = ["runtime-tokio"] }
 rcgen.workspace = true
 # `benches/codspeed.rs`: the CodSpeed-facing harness. The crate is the

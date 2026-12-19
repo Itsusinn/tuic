@@ -8,11 +8,11 @@ version = "2.5.0"
 rust-version = "1.85.0"
 edition = "2024"
 readme = "README.md"
-description = "TUIC proxy protocol implementation"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Itsusinn/tuic"
 
 [workspace.dependencies]
+json5 = "1.3"
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Use the same TLS types as wind-quinn and the Wind certificate resolver.
@@ -27,7 +27,6 @@ wind-geodata = "=0.5.0"
 wind-quic = { version = "=0.5.0", default-features = false }
 wind-tuic = { version = "=0.5.0", default-features = false }
 quinn = { package = "wind-quinn", version = "=0.1.0-0ebaf7e.2", default-features = false, features = ["bloom", "platform-verifier", "rustls-aws-lc-rs", "tracing-log"] }
-quinn-proto = { package = "wind-quinn-proto", version = "=0.1.0-0ebaf7e.2", default-features = false }
 quinn-congestions = { version = "=0.2.1", default-features = false }
 
 [patch.crates-io]
