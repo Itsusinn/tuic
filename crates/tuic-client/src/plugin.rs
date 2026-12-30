@@ -523,7 +523,7 @@ impl BoundForwarders {
 		})
 	}
 
-	fn register(self, app: &mut Startup<ClientRouter, impl Outbound>) {
+	fn register(self, app: &mut Startup<ClientRouter, impl Outbound, impl wind_core::TcpSniffer>) {
 		for inbound in self.tcp {
 			app.add_inbound_with_outbound(RELAY_TAG, move |_, _| inbound);
 		}
@@ -558,7 +558,7 @@ impl TuicClientPlugin {
 
 	async fn register<O: Outbound, F: Future<Output = eyre::Result<Arc<O>>>>(
 		self,
-		app: &mut Startup<ClientRouter, O>,
+		app: &mut Startup<ClientRouter, O, wind_sniff::TlsSniffer>,
 		build: impl FnOnce(Arc<AppContext>, ValidatedRelay) -> F,
 	) -> eyre::Result<()> {
 		let RuntimeConfig {
@@ -578,7 +578,7 @@ impl TuicClientPlugin {
 
 		app.add_outbound(RELAY_TAG, handler)?;
 		app.set_router(ClientRouter);
-		app.set_tls_sniffer(sniffer);
+		app.set_sniffer(sniffer);
 
 		let listen_addr = local.server;
 		let bound_addr = self.bound_addr;
@@ -623,14 +623,14 @@ async fn setup_relay(ctx: Arc<AppContext>, relay: ValidatedRelay) -> eyre::Resul
 /// enum or a second initialization lock around a retryable first dial.
 pub(crate) struct StandaloneClient(pub TuicClientPlugin);
 
-impl Plugin<ClientRouter, RelayOutbound> for StandaloneClient {
-	async fn build(self, app: &mut Startup<ClientRouter, RelayOutbound>) -> eyre::Result<()> {
+impl Plugin<ClientRouter, RelayOutbound, wind_sniff::TlsSniffer> for StandaloneClient {
+	async fn build(self, app: &mut Startup<ClientRouter, RelayOutbound, wind_sniff::TlsSniffer>) -> eyre::Result<()> {
 		self.0.register(app, setup_relay).await
 	}
 }
 
-impl Plugin<ClientRouter, ClientOutbound> for TuicClientPlugin {
-	async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound>) -> eyre::Result<()> {
+impl Plugin<ClientRouter, ClientOutbound, wind_sniff::TlsSniffer> for TuicClientPlugin {
+	async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound, wind_sniff::TlsSniffer>) -> eyre::Result<()> {
 		// Other plugins can inspect the configured variant via Startup::outbound.
 		self.register(app, |ctx, relay| async move {
 			Ok(Arc::new(if relay.settings().lazy {
@@ -655,8 +655,8 @@ mod tests {
 	#[tokio::test]
 	async fn embedded_plugin_exports_the_lazy_default_to_other_plugins() -> eyre::Result<()> {
 		struct Consumer;
-		impl Plugin<ClientRouter, ClientOutbound> for Consumer {
-			async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound>) -> eyre::Result<()> {
+		impl<Sn: wind_core::TcpSniffer> Plugin<ClientRouter, ClientOutbound, Sn> for Consumer {
+			async fn build(self, app: &mut Startup<ClientRouter, ClientOutbound, Sn>) -> eyre::Result<()> {
 				eyre::ensure!(matches!(
 					app.outbound("default").map(Arc::as_ref),
 					Some(ClientOutbound::Lazy(_))
@@ -667,7 +667,7 @@ mod tests {
 
 		let mut cfg = crate::Config::default();
 		cfg.local.server = "127.0.0.1:0".parse()?;
-		let app = App::new().add_plugin(TuicClientPlugin::new(cfg)).add_plugin(Consumer);
+		let app = App::default().add_plugin(TuicClientPlugin::new(cfg)).add_plugin(Consumer);
 		let cancel = tokio_util::sync::CancellationToken::new();
 		tokio::time::timeout(
 			Duration::from_secs(5),
@@ -977,7 +977,7 @@ mod tests {
 	async fn udp_forward_port_conflict_fails_the_plugin_build() {
 		let (_occupied, listen) = occupied_udp_addr();
 
-		let result = App::new()
+		let result = App::default()
 			.add_plugin(TuicClientPlugin::new(config_with_udp_forward(listen)))
 			.run()
 			.await;
@@ -1018,7 +1018,7 @@ mod tests {
 	async fn eager_relay_setup_failure_is_reported_as_a_startup_error() {
 		let result = tokio::time::timeout(
 			Duration::from_secs(30),
-			App::new()
+			App::default()
 				.add_plugin(TuicClientPlugin::new(eager_config_that_cannot_be_set_up()))
 				.run(),
 		)

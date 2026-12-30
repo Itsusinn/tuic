@@ -90,7 +90,7 @@ async fn udp_bind_failure_releases_the_tcp_listener() -> eyre::Result<()> {
 #[tokio::test]
 async fn tcp_listener_is_reserved_from_build_until_app_shutdown() -> eyre::Result<()> {
 	let listen = free_tcp_address()?;
-	let app = App::new().add_plugin(TuicClientPlugin::new(config(listen)));
+	let app = App::default().add_plugin(TuicClientPlugin::new(config(listen)));
 	let handle = app.handle();
 	let (ready, started) = tokio::sync::oneshot::channel();
 	let mut run = std::pin::pin!(app.run_with_ready(move || {

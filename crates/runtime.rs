@@ -5,7 +5,7 @@ use std::{future::Future, time::Duration};
 use eyre::WrapErr;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
-use wind_core::{App, AppHandle, Outbound, Plugin, Router};
+use wind_core::{App, AppHandle, Outbound, Plugin, Router, TcpSniffer};
 
 type RunHandle = AbortOnDropHandle<eyre::Result<()>>;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,9 +32,9 @@ impl Runtime {
 		}
 	}
 
-	pub(crate) async fn launch<R: Router, O: Outbound>(
-		app: App<R, O>,
-		plugin: impl Plugin<R, O>,
+	pub(crate) async fn launch<R: Router, O: Outbound, Sn: TcpSniffer>(
+		app: App<R, O, Sn>,
+		plugin: impl Plugin<R, O, Sn>,
 		cancel: CancellationToken,
 		application: &str,
 	) -> eyre::Result<Self> {

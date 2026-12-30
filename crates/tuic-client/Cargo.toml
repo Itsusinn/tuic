@@ -22,6 +22,7 @@ jemallocator = ["tikv-jemallocator"]
 # Wind framework
 wind-base = { workspace = true }
 wind-core = { workspace = true }
+wind-sniff = { workspace = true }
 wind-socks = { workspace = true }
 wind-tuic = { workspace = true, features = ["client", "quinn"] }
 

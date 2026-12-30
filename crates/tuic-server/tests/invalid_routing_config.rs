@@ -12,7 +12,7 @@ async fn invalid_outbound_type_fails_plugin_startup() -> eyre::Result<()> {
 		} else {
 			cfg.outbound.default = rule;
 		}
-		let error = App::new()
+		let error = App::default()
 			.add_plugin(TuicServerPlugin::new(cfg))
 			.run()
 			.await
@@ -29,7 +29,7 @@ async fn missing_geodata_fails_plugin_before_listening() -> eyre::Result<()> {
 	let mut cfg = Config::default();
 	cfg.geodata.geosite = Some(dir.path().join("missing-site.dat"));
 	cfg.geodata.geoip = Some(dir.path().join("missing-ip.dat"));
-	let error = App::new()
+	let error = App::default()
 		.add_plugin(TuicServerPlugin::new(cfg))
 		.run()
 		.await

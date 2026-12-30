@@ -57,7 +57,7 @@ pub struct Cli {
 #[educe(Default)]
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
-	pub sniffer: wind_core::sniff::TlsSnifferConfig,
+	pub sniffer: wind_sniff::TlsSnifferConfig,
 	#[serde(deserialize_with = "deserialize_server", serialize_with = "serialize_server")]
 	pub server: (String, u16),
 
@@ -335,7 +335,7 @@ relay_layout! {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(into = "ConfigFile")]
 pub struct Config {
-	pub sniffer: wind_core::sniff::TlsSnifferConfig,
+	pub sniffer: wind_sniff::TlsSnifferConfig,
 	pub relay: Relay,
 	pub local: Local,
 	pub log_level: String,
@@ -708,7 +708,7 @@ impl Relay {
 #[doc(hidden)]
 pub struct RuntimeConfig {
 	log_level: String,
-	pub(crate) sniffer: wind_core::sniff::TlsSnifferConfig,
+	pub(crate) sniffer: wind_sniff::TlsSnifferConfig,
 	pub(crate) local: Local,
 	pub(crate) credentials: Option<(String, String)>,
 	pub(crate) relay: ValidatedRelay,

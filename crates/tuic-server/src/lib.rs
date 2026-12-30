@@ -105,7 +105,7 @@ async fn start(cfg: config::StartupConfig, cancel: CancellationToken) -> eyre::R
 		Some((tx, rx)) => (plugin.with_restful_bound_addr(tx), Some(rx)),
 		None => (plugin, None),
 	};
-	let mut runtime = Runtime::launch(App::new(), plugin, cancel.clone(), "server").await?;
+	let mut runtime = Runtime::launch(App::default(), plugin, cancel.clone(), "server").await?;
 	let startup = async {
 		let local_addr = runtime.bound_address(&mut addr_rx, "server TUIC inbound").await?;
 

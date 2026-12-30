@@ -576,29 +576,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
-name = "bytecheck"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26333eeac754f0ad8a6bcd0eb0ac012156302e4e16b852b72ee399aea4f12c29"
-dependencies = [
- "bytecheck_derive",
- "ptr_meta",
- "rancor",
- "simdutf8",
-]
-
-[[package]]
-name = "bytecheck_derive"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46d07918caa9eeaaf06b7873925c53a61daac173539b4f7715090745e44e4e69"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2916,26 +2893,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "munge"
-version = "0.4.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e17401f259eba956ca16491461b6e8f72913a0a114e39736ce404410f915a0c"
-dependencies = [
- "munge_macro",
-]
-
-[[package]]
-name = "munge_macro"
-version = "0.4.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4568f25ccbd45ab5d5603dc34318c1ec56b117531781260002151b8530a9f931"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "ndk-context"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3563,26 +3520,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ptr_meta"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743da816b98c921cdbe8628ef7381b76f25ecf4da599fc80aca90eae7ef70cc0"
-dependencies = [
- "ptr_meta_derive",
-]
-
-[[package]]
-name = "ptr_meta_derive"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c8d9ca532f185d5d4db7a7c9d51420b452168ea1c2b913953281bd6fe1fcbd0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "qlog"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3702,15 +3639,6 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
-name = "rancor"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b534442d0fcdb55d66f373d9cac6d33b6293a2335bc2136dbd06ce0e87d2572"
-dependencies = [
- "ptr_meta",
-]
 
 [[package]]
 name = "rand"
@@ -3878,15 +3806,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "rend"
-version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "663ba70707f96e871406fe10d68128412e619b06d1d47cb91c3a4c6501176240"
-dependencies = [
- "bytecheck",
-]
-
-[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3947,36 +3866,6 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rkyv"
-version = "0.8.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9776093b7ca170454ab1406954f7b7d97a57c51dc6c0642957fb2ef25c2d399"
-dependencies = [
- "bytecheck",
- "bytes",
- "hashbrown 0.17.1",
- "indexmap 2.14.2",
- "munge",
- "ptr_meta",
- "rancor",
- "rend",
- "rkyv_derive",
- "tinyvec",
- "uuid",
-]
-
-[[package]]
-name = "rkyv_derive"
-version = "0.8.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c25ef604ac7dd839d44d64648952ea23c97866f124ff671b0ed2cf3ad9bb06e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -5299,6 +5188,7 @@ dependencies = [
  "wind-core",
  "wind-quinn",
  "wind-rustls",
+ "wind-sniff",
  "wind-socks",
  "wind-tuic",
 ]
@@ -5357,6 +5247,7 @@ dependencies = [
  "wind-quic",
  "wind-quinn",
  "wind-rustls",
+ "wind-sniff",
  "wind-socks",
  "wind-tuic",
 ]
@@ -5776,9 +5667,9 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "wind-acl"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1285677bf26922a63084caf2d8a637f0f4263b790fc2cdfe2cdd2235cdfc67e"
+checksum = "cd10db983471ef83b0c44d3a5a35265a785f0cbde86cd970ec583b10cfc8ae06"
 dependencies = [
  "eyre",
  "ipnet",
@@ -5794,9 +5685,9 @@ dependencies = [
 
 [[package]]
 name = "wind-acme"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91fc80986bc5a4f22709d43449dddc9c8c871e0e143db94e81a20611a6624c65"
+checksum = "e6e5bc94e709970a59705f9326fe3e455539dfd8a3c7b15ad2e18823999c910d"
 dependencies = [
  "aster_acme",
  "aster_acme_cli_storage",
@@ -5824,9 +5715,9 @@ dependencies = [
 
 [[package]]
 name = "wind-base"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39c7aa1cd81cbe41882ddb8748d3aabf396f73248b2f059dbafe34344be1e954"
+checksum = "5b8fd913d2bf6d2c0028f19ca1f6ca4cabf31d3393cda926e058cf566e9303a5"
 dependencies = [
  "bytes",
  "eyre",
@@ -5841,9 +5732,9 @@ dependencies = [
 
 [[package]]
 name = "wind-core"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d824275d655ef55c3dd7233b44f0255c606d1dc09bd7e0a9c1ef2ba4e8c15c4f"
+checksum = "6354ed85794fcccb56b3f3831c7fe4d94200a1b024e1601d6ddb8ff475415193"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5859,7 +5750,6 @@ dependencies = [
  "tracing",
  "vstd",
  "wind-rule",
- "wind-sniff",
 ]
 
 [[package]]
@@ -5877,9 +5767,9 @@ dependencies = [
 
 [[package]]
 name = "wind-dns"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a7e96385134ce016d7ddf252aeb50504476551822cd6e5748df233b22adb8c4"
+checksum = "e30dd050bfa0e8412c57e3acfb1a02ddbeac39a758d338fb779f9af3d4e22114"
 dependencies = [
  "educe",
  "eyre",
@@ -5891,9 +5781,9 @@ dependencies = [
 
 [[package]]
 name = "wind-geodata"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e14e0b6f13ba44354153d8cb04043f8d101eadca52cd209d7536bed2e45afa2"
+checksum = "92863f2e3516059a35af0832ce97d1587595b6e362c42eb7215c326ca3da0ee6"
 dependencies = [
  "arrayvec",
  "geosite-rs",
@@ -5902,20 +5792,21 @@ dependencies = [
  "memmap2",
  "regex",
  "regex-automata",
- "rkyv",
  "self_cell",
  "serde",
  "sha2",
  "thiserror 2.0.21",
+ "vest",
  "vstd",
  "wind-rule",
+ "wind-vest_lib",
 ]
 
 [[package]]
 name = "wind-quic"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6e6bba1ecbc9a84c97d10d935293d040865d4832622b692d8d4eb06081226a"
+checksum = "33ddb4dcc2b247e6b1e5637f41d596525f2641c9f5a74dff857ed53fe9ed3deb"
 dependencies = [
  "arc-swap",
  "aws-lc-rs",
@@ -6028,9 +5919,9 @@ dependencies = [
 
 [[package]]
 name = "wind-rule"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7562d34047065adc46435cfc49563f52277eed0fca9a7f687b2652ad531d3821"
+checksum = "9d4b4d6d1e78343fe9d00d8a7610b9dd9311c2d13c8f6c6f155a9c8f70a5bad9"
 dependencies = [
  "ipnet",
  "regex",
@@ -6074,9 +5965,9 @@ dependencies = [
 
 [[package]]
 name = "wind-sniff"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977a7bdf16b76bb6ebe31e1fc6b07b287e81e62f40bd07853bcbedb3b8987dee"
+checksum = "57eac88001f40e13df04feab8b7c681d2530aa97959154ae2af0c60422d2c43e"
 dependencies = [
  "bytes",
  "eyre",
@@ -6085,15 +5976,16 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "tokio",
+ "wind-core",
  "wind-geodata",
  "wind-rule",
 ]
 
 [[package]]
 name = "wind-socks"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2da59c3880dc6c5b33b6b1ee111627cb84acc4936e974414aa1401de35c842c1"
+checksum = "0953dd2b48e1d20c36b532e99ebdcda57aa429f3fc582451d202ee8d12da1e91"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6153,9 +6045,9 @@ dependencies = [
 
 [[package]]
 name = "wind-tuic"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "316d419cc6713dd3700ca49c5fa6da6ce1ea40b35e71b8eed70e4ecc4ad5b8a4"
+checksum = "b62e7c135f5d7789899661b907d2505ee1797b147c839244355fab692e28571c"
 dependencies = [
  "arc-swap",
  "async-trait",

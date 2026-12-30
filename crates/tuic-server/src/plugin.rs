@@ -59,9 +59,9 @@ impl TuicServerPlugin {
 }
 
 type Handler = crate::destination_guard::GuardedOutbound<ServerResolver, ServerOutbound<ServerResolver>>;
-type ServerStartup = Startup<TuicRouter, Handler>;
+type ServerStartup = Startup<TuicRouter, Handler, wind_sniff::TlsSniffer>;
 
-impl Plugin<TuicRouter, Handler> for TuicServerPlugin {
+impl Plugin<TuicRouter, Handler, wind_sniff::TlsSniffer> for TuicServerPlugin {
 	async fn build(self, app: &mut ServerStartup) -> eyre::Result<()> {
 		let RuntimeConfig { mut cfg, backend, rules } = self.cfg.into_runtime().await?;
 		install_routing(app, &mut cfg, rules).await?;
@@ -101,7 +101,7 @@ async fn install_routing(app: &mut ServerStartup, cfg: &mut Config, rules: Vec<R
 	let router = TuicRouter::from_rules(&cfg.security, rules, resolver.clone(), geodata.clone())?;
 	let sniffer = std::mem::take(&mut cfg.sniffer).build_with_geodata(geodata)?;
 	app.set_router(router);
-	app.set_tls_sniffer(sniffer);
+	app.set_sniffer(sniffer);
 
 	// Wind uses the first registered outbound for the default action.
 	let guarded = |rule: &OutboundRule| {

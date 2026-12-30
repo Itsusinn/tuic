@@ -57,7 +57,7 @@ fn test_ctx(target: &TargetAddr) -> FlowContext {
 /// start for a reason unrelated to what the test is checking.
 async fn start_server(cfg: Config) -> (wind_core::AppHandle, tokio::task::JoinHandle<eyre::Result<()>>, SocketAddr) {
 	let (addr_tx, mut addr_rx) = watch::channel(None::<SocketAddr>);
-	let app = App::new().add_plugin(TuicServerPlugin::new(cfg).with_bound_addr(addr_tx));
+	let app = App::default().add_plugin(TuicServerPlugin::new(cfg).with_bound_addr(addr_tx));
 
 	let ctx = app.handle();
 	let mut handle = tokio::spawn(async move { app.run().await });

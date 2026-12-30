@@ -93,10 +93,10 @@ async fn start(cfg: config::RuntimeConfig, cancel: CancellationToken) -> eyre::R
 	let plugin = TuicClientPlugin::from_runtime(Ok(cfg)).with_bound_addr(addr_tx);
 	let mut runtime = if single_attempt {
 		// Wind's one-shot factory preserves an interrupted dial and caches failure.
-		Runtime::launch(App::new(), plugin, cancel.clone(), "client").await?
+		Runtime::launch(App::default(), plugin, cancel.clone(), "client").await?
 	} else {
 		// Budget for eager setup in addition to Wind's listener startup.
-		let mut app = App::new();
+		let mut app = App::default();
 		if let Some(timeout) = eager_timeout {
 			app = app.set_startup_timeout(std::time::Duration::from_secs(30).saturating_add(timeout));
 		}
