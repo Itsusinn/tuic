@@ -64,7 +64,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["t
 chrono = "0.4"
 tracing = "0.1"
 
-tikv-jemallocator = { version = "0.7", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
 
 # BoringSSL does not support LoongArch64.
 [target.'cfg(not(target_arch = "loongarch64"))'.dependencies]
