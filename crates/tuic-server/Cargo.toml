@@ -57,7 +57,7 @@ aws-lc-rs.workspace = true
 bytes = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
-figment = { version = "0.10", features = ["toml", "yaml"] }
+figment = { version = "0.11", features = ["toml", "yaml"] }
 json5.workspace = true
 educe = { version = "0.8", default-features = false, features = ["Default"] }
 derive_more = { version = "2", default-features = false, features = ["display"] }
