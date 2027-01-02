@@ -3,6 +3,7 @@ task_negotiation_timeout = "10s"
 gc_interval = "30s"
 gc_lifetime = "1m"
 stream_timeout = "2m"
+udp_idle_timeout = "0s"
 
 [users]
 "123e4567-e89b-12d3-a456-426614174000" = "password"

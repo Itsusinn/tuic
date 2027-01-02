@@ -191,6 +191,11 @@ pub struct Config {
 	#[educe(Default(expression = Duration::from_secs(60)))]
 	pub stream_timeout: Duration,
 
+	/// Reclaim UDP associations idle in both directions. Zero disables expiry.
+	#[serde(with = "humantime_serde")]
+	#[educe(Default(expression = Duration::from_secs(60)))]
+	pub udp_idle_timeout: Duration,
+
 	#[serde(default)]
 	pub outbound: OutboundConfig,
 
@@ -2046,6 +2051,7 @@ addr = "   "
 		assert_eq!(result.gc_lifetime, Duration::from_secs(30));
 		assert_eq!(result.max_external_packet_size, 1500);
 		assert_eq!(result.stream_timeout, Duration::from_secs(60));
+		assert_eq!(result.udp_idle_timeout, Duration::from_secs(60));
 	}
 	#[tokio::test]
 	async fn test_invalid_uuid() {
@@ -2074,6 +2080,7 @@ addr = "   "
 		assert_eq!(result.gc_interval, Duration::from_secs(30));
 		assert_eq!(result.gc_lifetime, Duration::from_secs(60));
 		assert_eq!(result.stream_timeout, Duration::from_secs(120));
+		assert_eq!(result.udp_idle_timeout, Duration::ZERO);
 	}
 
 	#[tokio::test]

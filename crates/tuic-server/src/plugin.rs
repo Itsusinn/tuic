@@ -224,7 +224,8 @@ impl Inbound {
 				TuicInbound::new(ctx, opts)
 					.with_prefer_post_quantum(cfg.security.prefer_post_quantum)
 					.with_pmtu(quinn.pmtu)
-					.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
+					.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime)
+					.with_udp_idle_timeout(cfg.udp_idle_timeout),
 			)
 		});
 		Ok(())
@@ -257,7 +258,8 @@ impl Inbound {
 				)
 				.with_prefer_post_quantum(cfg.security.prefer_post_quantum)
 				.with_auth_timeout(cfg.auth_timeout)
-				.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime),
+				.with_runtime_options(cfg.dual_stack, cfg.gc_interval, cfg.gc_lifetime)
+				.with_udp_idle_timeout(cfg.udp_idle_timeout),
 			)
 		});
 		Ok(())

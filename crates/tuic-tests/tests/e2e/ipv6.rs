@@ -75,6 +75,7 @@ async fn ipv6_server_client_relay() -> eyre::Result<()> {
 		gc_lifetime: Duration::from_secs(30),
 		max_external_packet_size: 1500,
 		stream_timeout: Duration::from_secs(60),
+		udp_idle_timeout: Duration::from_secs(60),
 		outbound: tuic_server::config::OutboundConfig::default(),
 		// The echo target is `[::1]` (loopback), so the loopback guard must be
 		// off or the relay is rejected before it reaches the outbound. The IPv4
